@@ -2,7 +2,7 @@
 
 Generated from the docstrings in the `AI4AO` package. The most-used classes are also
 importable from the top-level package, for example `from AI4AO import WFS, PhaseDataset,
-DeformableMirror, Trainer`.
+DeformableMirror, Trainer, FocalPlaneWFS, Coronagraph`.
 
 ```{toctree}
 :maxdepth: 1
@@ -20,6 +20,8 @@ PSD
 TorchPropagator
 PyramidWFS
 ZernikeWFS
+FocalPlaneWFS
+Coronagraph
 FramePreprocess
 ```
 

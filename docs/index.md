@@ -35,6 +35,7 @@ guide/deformable_mirror
 guide/training
 guide/calibration
 guide/psf
+guide/coronagraphy
 guide/diagnostics
 ```
 
