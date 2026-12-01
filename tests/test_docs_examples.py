@@ -31,6 +31,8 @@ DOCTEST_MODULES = [
     "AI4AO.PhaseDataset",
     "AI4AO.InfinitePhaseScreen",
     "AI4AO.TorchPropagator",
+    "AI4AO.FocalPlaneWFS",
+    "AI4AO.Coronagraph",
     "AI4AO.PyramidWFS",
     "AI4AO.ZernikeWFS",
     "AI4AO.FramePreprocess",

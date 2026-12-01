@@ -110,8 +110,8 @@ def test_get_temporal_error_psd_nonnegative():
 # PhaseDataset
 # ---------------------------------------------------------------------------
 
-def test_remove_piston_zeroes_pupil_mean(phase_dataset):
-    opd_map = torch.randn(3, phase_dataset.Nres, phase_dataset.Nres)
+def test_remove_piston_zeroes_pupil_mean(phase_dataset, device):
+    opd_map = torch.randn(3, phase_dataset.Nres, phase_dataset.Nres, device=device)
     pistoned = phase_dataset.RemovePiston(opd_map)
 
     mask = phase_dataset.pupil.unsqueeze(0)

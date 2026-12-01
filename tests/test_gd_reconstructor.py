@@ -33,9 +33,9 @@ def make_gd(twin, opd_mode="dm", **kwargs):
                            mode_scale=None if opd_mode == "pixel" else mode_scale, **kwargs)
 
 
-def true_coefs(n_modes, amplitude=0.3, device="cpu"):
-    """One piston-free mode per frame, alternating sign: (3, n_modes)."""
-    c = torch.zeros(len(PISTON_FREE_MODES), n_modes, device=device)
+def true_coefs(M2C, amplitude=0.3):
+    """One piston-free mode per frame, alternating sign: (3, n_modes), on M2C's device."""
+    c = torch.zeros(len(PISTON_FREE_MODES), M2C.shape[1], device=M2C.device)
     for i, k in enumerate(PISTON_FREE_MODES):
         c[i, k] = amplitude * (-1) ** i
     return c
@@ -79,12 +79,12 @@ def test_pixel_mode_needs_no_mode_scale_and_zonal_default(twin):
     wfs, dm, _, _ = twin
     gd = GDReconstructor(wfs, dm, opd_mode="pixel")
     assert gd.M2C.shape == (int(dm.totalAct), int(dm.totalAct))
-    assert torch.equal(gd.M2C, torch.eye(int(dm.totalAct)))
+    assert torch.equal(gd.M2C, torch.eye(int(dm.totalAct), device=gd.M2C.device))
 
 
 def test_requires_frozen_twin(twin):
     wfs, dm, M2C, _ = twin
-    frames, _ = frames_of(twin, true_coefs(M2C.shape[1]))
+    frames, _ = frames_of(twin, true_coefs(M2C))
     gd = make_gd(twin)
     for module in (wfs, dm):
         module.train()
@@ -136,7 +136,7 @@ def test_mode_scale_from_dataset_is_reproducible_and_amplitude_free(twin, phase_
 @pytest.mark.parametrize("amplitude", [0.05, 0.3])
 def test_recovers_noise_free_aberration(twin, opd_mode, amplitude):
     wfs, dm, M2C, _ = twin
-    c_true = true_coefs(M2C.shape[1], amplitude)
+    c_true = true_coefs(M2C, amplitude)
     frames, opd = frames_of(twin, c_true)
     gd = make_gd(twin, opd_mode)
 
@@ -152,7 +152,7 @@ def test_recovers_noise_free_aberration(twin, opd_mode, amplitude):
 @pytest.mark.parametrize("opd_mode", GDReconstructor.OPD_MODES)
 def test_fitted_parts_are_kept_detached(twin, opd_mode):
     wfs, dm, M2C, _ = twin
-    frames, _ = frames_of(twin, true_coefs(M2C.shape[1]))
+    frames, _ = frames_of(twin, true_coefs(M2C))
     gd = make_gd(twin, opd_mode, n_iter=20)
     c = gd(frames)
 
@@ -180,17 +180,17 @@ def test_fitted_parts_are_kept_detached(twin, opd_mode):
 def test_project_to_dm_inverts_piston_free_dm_shapes(twin):
     _, dm, M2C, _ = twin
     gd = make_gd(twin, "pixel")
-    c = true_coefs(M2C.shape[1])
+    c = true_coefs(M2C)
     torch.testing.assert_close(gd._project_to_dm(dm.GetDMShape(c @ M2C.T)), c,
                                rtol=0, atol=1e-5)
     # a pure piston projects to nothing: the WFS cannot see it
-    piston = torch.full((1, dm.Nres, dm.Nres), 50e-9)
+    piston = torch.full((1, dm.Nres, dm.Nres), 50e-9, device=dm.IF.device)
     assert gd._project_to_dm(piston).abs().max() < 1e-6
 
 
 def test_is_deterministic_and_draws_no_random_numbers(twin):
     wfs, _, M2C, _ = twin
-    frames, _ = frames_of(twin, true_coefs(M2C.shape[1]))
+    frames, _ = frames_of(twin, true_coefs(M2C))
     gd = make_gd(twin, "dm+pixel")
     wfs.useNoise = True                       # the model frame must stay noise-free anyway
     state = torch.get_rng_state()
@@ -207,7 +207,7 @@ def test_is_deterministic_and_draws_no_random_numbers(twin):
 
 def test_restores_use_noise_even_on_error(twin):
     wfs, _, M2C, _ = twin
-    frames, _ = frames_of(twin, true_coefs(M2C.shape[1]))
+    frames, _ = frames_of(twin, true_coefs(M2C))
     gd = make_gd(twin, n_iter=5)
     for flag in (True, False):
         wfs.useNoise = flag
@@ -222,7 +222,7 @@ def test_restores_use_noise_even_on_error(twin):
 def test_runs_under_no_grad_and_leaves_twin_untouched(twin):
     """Trainer._rollout calls reconstructors inside torch.no_grad()."""
     wfs, dm, M2C, _ = twin
-    c_true = true_coefs(M2C.shape[1])
+    c_true = true_coefs(M2C)
     frames, _ = frames_of(twin, c_true)
     frames = frames.clone().requires_grad_(True)
     params = {name: p.detach().clone() for m in (wfs, dm) for name, p in m.named_parameters()}

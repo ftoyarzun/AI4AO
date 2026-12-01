@@ -23,25 +23,13 @@ def test_poisson_noise_shape_dtype_device_and_seeded_mean():
     assert torch.equal(noisy, noisy_again)
 
 
-def test_bare_wfs_get_psf_needs_no_mask_or_calibration(tiny_wfs_params, device):
-    # WFS.GetPSF only depends on opd/pupil, unlike Propagator/forward which
-    # need SetMask()/BuildMask() to have already run.
-    wfs = WFS(tiny_wfs_params(), device)
-
-    opd = torch.zeros(1, wfs.Nres, wfs.Nres, device=device)
-    psf = wfs.GetPSF(opd)
-
-    assert psf.shape[0] == 1
-    assert torch.all(psf >= 0)
-    assert torch.isfinite(psf).all()
-
-
 def test_wfs_reads_wavelength_and_wavenumber(tiny_wfs_params, device):
     params = tiny_wfs_params()
     wfs = WFS(params, device)
 
-    assert wfs.wavelength == params["Wavelength"]
-    assert wfs.wavenumber == pytest.approx(2 * torch.pi / params["Wavelength"])
+    # pytest.approx goes through NumPy, so compare on the CPU
+    assert wfs.wavelength.cpu() == params["Wavelength"]
+    assert wfs.wavenumber.cpu() == pytest.approx(2 * torch.pi / params["Wavelength"])
 
 
 def test_propagator_converts_opd_to_phase_at_configured_wavelength(tiny_wfs_params, device):
@@ -71,26 +59,6 @@ def test_propagator_converts_opd_to_phase_at_configured_wavelength(tiny_wfs_para
     # Sanity check: feeding the *same* OPD (unconverted) to both wavelengths
     # gives different frames -- confirms the output is actually wavelength-sensitive.
     assert not torch.allclose(wfs_a(opd_a), wfs_b(opd_a), atol=1e-5)
-
-
-def test_get_psf_fov_crop():
-    from AI4AO.PyramidWFS import PyramidWFS
-
-    params = {
-        "Nres": 12, "sampling": 3.0, "D": 1.0, "centralObstruction": 0.3,
-        "useNoise": False, "Wavelength": 635e-9, "Nphotons": [5.0, 5.0],
-        "RON": [1.0, 1.0], "Modulation": 0.0,
-        "Substract_Reference": True, "Bin_factor": 1, "Center_noise": 0.0,
-        "Extract_pupils_pad": 4, "Pupil_size_noise": 0.0,
-    }
-    wfs = PyramidWFS(params, torch.device("cpu"))
-    opd = torch.zeros(1, wfs.Nres, wfs.Nres)
-
-    full_psf = wfs.GetPSF(opd)
-    cropped_psf = wfs.GetPSF(opd, fov=6)
-
-    assert cropped_psf.shape[-1] < full_psf.shape[-1]
-    assert cropped_psf.shape[-2:] == (int(round(6 * wfs.sampling)),) * 2
 
 
 def test_scalar_wavelength_assignment_stays_backward_compatible(tiny_wfs_params, device):
@@ -243,80 +211,6 @@ def test_propagator_multi_wavelength_normalization_sums_to_one(tiny_wfs_params, 
     assert torch.allclose(frame.sum(dim=(-2, -1)), torch.ones(3, device=device), atol=1e-5)
 
 
-def _manual_polychromatic_psf_reference(wfs, params, opd):
-    """Replicates _GetPolychromaticPSF's per-channel steps (shared FFT
-    oversampled for the longest wavelength, then flux-conserving area
-    resampling onto the shortest wavelength's output grid) using independent, non-batched
-    scalar-wavelength WFS instances, to check the batched implementation
-    isn't just a naive same-grid sum (the physically wrong behavior it
-    replaces) and isn't mis-pairing wavelengths with the wrong resample scale."""
-    from AI4AO.PyramidWFS import PyramidWFS
-
-    wl = wfs.wavelength
-    sim_sampling = float((wfs.sampling * wl[-1] / wl[0]).item())
-
-    reference = None
-    for i in range(wl.shape[0]):
-        p = dict(params)
-        p["Wavelength"] = float(wl[i].item())
-        wfs_i = PyramidWFS(p, wfs.device)
-        psf_sim = wfs_i.GetPSF(opd, sampling=sim_sampling)  # raw, un-resampled, on the shared sim grid
-        Npix_sim = psf_sim.shape[-1]
-        scale = (wl[0] * Npix_sim) / (wl[i] * wfs.Npix)
-        resampled = wfs._AreaResample(psf_sim.unsqueeze(1), scale.reshape(1), wfs.Npix).squeeze(1)
-        resampled = resampled * (wfs.Npix / Npix_sim) ** 2
-        reference = resampled if reference is None else reference + resampled
-    return reference
-
-
-def test_get_psf_multi_wavelength_resamples_before_summing(tiny_wfs_params, device):
-    """GetPSF's multi-wavelength path must resample each wavelength's raw PSF
-    (computed on a shared grid oversampled for the longest wavelength) down
-    onto the shortest wavelength's output grid before summing -- since the
-    channels are not natively on the same physical angular grid, a naive
-    same-grid sum (the previous, physically wrong behavior) would give a
-    different, incorrect result."""
-    from AI4AO.PyramidWFS import PyramidWFS
-
-    params = tiny_wfs_params()
-    params["Wavelength"] = 635e-9
-    wfs = PyramidWFS(params, device)
-    wfs.wavelength = torch.tensor([635e-9, 750e-9], device=device)
-
-    opd = 1e-7 * torch.randn(2, wfs.Nres, wfs.Nres, device=device)
-    psf = wfs.GetPSF(opd)
-
-    assert psf.shape == (2, wfs.Npix, wfs.Npix)
-    reference = _manual_polychromatic_psf_reference(wfs, params, opd)
-    assert torch.allclose(psf, reference, atol=1e-4)
-
-    # Sanity check: this must differ from the naive (physically wrong) same-grid
-    # sum that summing each wavelength's normal-sampling GetPSF would give.
-    wfs_a = PyramidWFS({**params, "Wavelength": 635e-9}, device)
-    wfs_b = PyramidWFS({**params, "Wavelength": 750e-9}, device)
-    naive_sum = wfs_a.GetPSF(opd) + wfs_b.GetPSF(opd)
-    assert not torch.allclose(psf, naive_sum, atol=1e-4)
-
-
-def test_get_psf_multi_wavelength_fov_crop_after_resampling(tiny_wfs_params, device):
-    from AI4AO.PyramidWFS import PyramidWFS
-
-    params = tiny_wfs_params()
-    params["Wavelength"] = 635e-9
-    wfs = PyramidWFS(params, device)
-    wfs.wavelength = torch.tensor([635e-9, 750e-9], device=device)
-
-    opd = 1e-7 * torch.randn(2, wfs.Nres, wfs.Nres, device=device)
-    full = wfs.GetPSF(opd)
-    cropped = wfs.GetPSF(opd, fov=6)
-
-    fov_pix = int(round(6 * wfs.sampling))
-    assert cropped.shape[-2:] == (fov_pix, fov_pix)
-    Ny, Nx = full.shape[-2], full.shape[-1]
-    y0, x0 = (Ny - fov_pix) // 2, (Nx - fov_pix) // 2
-    assert torch.allclose(cropped, full[..., y0:y0 + fov_pix, x0:x0 + fov_pix])
-
-
 def test_wavelength_setter_coerces_dtype_and_device(tiny_wfs_params, device):
     """A caller might assign a plain list, a numpy array, or an untyped tensor
     -- all must land on the WFS's own device as float32, matching self.mask's
@@ -329,7 +223,8 @@ def test_wavelength_setter_coerces_dtype_and_device(tiny_wfs_params, device):
 
     for value in ([635e-9, 750e-9], np.array([635e-9, 750e-9]), torch.tensor([635e-9, 750e-9])):
         wfs.wavelength = value
-        assert wfs.wavenumber.device == device
+        # .type, so that a "cuda" fixture matches the tensor's "cuda:0"
+        assert wfs.wavenumber.device.type == device.type
         assert wfs.wavenumber.dtype == torch.float32
         assert wfs.wavenumber.shape == (1, 2, 1, 1)
 
@@ -337,7 +232,7 @@ def test_wavelength_setter_coerces_dtype_and_device(tiny_wfs_params, device):
 def test_wavenumber_and_wavelength_are_always_consistently_shaped(tiny_wfs_params, device):
     """wavenumber is always a 4-D (1, Nwavelength, 1, 1) tensor and wavelength
     always a 1-D (Nwavelength,) tensor -- never a bare Python number or a 0-d
-    tensor, even for a single scalar wavelength -- so Propagator/GetPSF never
+    tensor, even for a single scalar wavelength -- so Propagator never
     need to branch between a 'scalar' and a 'tensor' code path."""
     from AI4AO.PyramidWFS import PyramidWFS
 
@@ -377,48 +272,6 @@ def test_propagator_collapse_wvl_false_preserves_wavelength_axis(tiny_wfs_params
     assert torch.allclose(collapsed, uncollapsed.sum(dim=1) / 3, atol=1e-5)
 
 
-def test_get_psf_collapse_wvl_false_matches_collapsed_sum(tiny_wfs_params, device):
-    """Unlike Propagator, GetPSF applies no flux normalization, so its
-    collapse_wvl=True result must equal the exact (unweighted) sum over the
-    collapse_wvl=False per-wavelength channels."""
-    from AI4AO.PyramidWFS import PyramidWFS
-
-    params = tiny_wfs_params()
-    wfs = PyramidWFS(params, device)
-    wfs.wavelength = torch.tensor([635e-9, 750e-9], device=device)
-
-    opd = 1e-7 * torch.randn(2, wfs.Nres, wfs.Nres, device=device)
-
-    collapsed = wfs.GetPSF(opd, collapse_wvl=True)
-    uncollapsed = wfs.GetPSF(opd, collapse_wvl=False)
-
-    assert collapsed.shape == (2, wfs.Npix, wfs.Npix)
-    assert uncollapsed.shape == (2, 2, wfs.Npix, wfs.Npix)
-    assert torch.allclose(collapsed, uncollapsed.sum(dim=1), atol=1e-5)
-
-
-def test_get_psf_wl_parameter_overrides_sensing_wavelength(tiny_wfs_params, device):
-    """GetPSF's `wl` argument lets a caller compute a PSF at a wavelength (or
-    set of wavelengths) independent of self.wavelength (the sensing
-    wavelength). Also confirms the documented 'a single float, or an array'
-    contract: a bare float and a plain list must both work, not just an
-    already-built tensor."""
-    from AI4AO.PyramidWFS import PyramidWFS
-
-    params = tiny_wfs_params()
-    wfs_sensing = PyramidWFS({**params, "Wavelength": 635e-9}, device)
-    wfs_reference = PyramidWFS({**params, "Wavelength": 700e-9}, device)
-
-    opd = 1e-7 * torch.randn(2, wfs_sensing.Nres, wfs_sensing.Nres, device=device)
-
-    psf_override_float = wfs_sensing.GetPSF(opd, wl=700e-9)
-    psf_override_list = wfs_sensing.GetPSF(opd, wl=[700e-9])
-    psf_reference = wfs_reference.GetPSF(opd)
-
-    assert torch.allclose(psf_override_float, psf_reference, atol=1e-4)
-    assert torch.allclose(psf_override_list, psf_reference, atol=1e-4)
-
-
 def test_set_mask_rejects_unsupported_rank(tiny_wfs_params, device):
     """SetMask now explicitly validates phaseMask/transmisionMask rank (2, 3,
     or 4-D) instead of silently accepting anything else as-is."""
@@ -450,60 +303,6 @@ def test_build_interaction_matrix_delta_scales_with_wavelength(tiny_wfs_params, 
     assert not torch.allclose(wfs.iMat, torch.zeros_like(wfs.iMat))
 
 
-def _flat_polychromatic_psf(tiny_wfs_params, device, wavelengths):
-    from AI4AO.PyramidWFS import PyramidWFS
-
-    params = tiny_wfs_params()
-    params["centralObstruction"] = 0.0
-    wfs = PyramidWFS(params, device)
-    wfs.wavelength = torch.tensor(wavelengths, device=device)
-    opd = torch.zeros(1, wfs.Nres, wfs.Nres, device=device)
-    return wfs.GetPSF(opd, sampling=4, collapse_wvl=False)[0]  # (Nwavelength, H, W)
-
-
-def test_get_psf_multi_wavelength_conserves_flux_per_channel(tiny_wfs_params, device):
-    """Equal input energy per wavelength must reach the common output grid as
-    equal flux (up to the wider red wings leaving the field of view), so the
-    more compact blue PSF peaks higher by (lambda / lambda_0)**2 -- rather than
-    short wavelengths being down-weighted by (lambda / lambda_max)**2. The
-    shortest channel must match a monochromatic GetPSF on the same grid."""
-    from AI4AO.PyramidWFS import PyramidWFS
-
-    wavelengths = [500e-9, 700e-9, 1000e-9]
-    psf = _flat_polychromatic_psf(tiny_wfs_params, device, wavelengths)
-
-    params = dict(tiny_wfs_params(), centralObstruction=0.0, Wavelength=wavelengths[0])
-    opd = torch.zeros(1, params["Nres"], params["Nres"], device=device)
-    mono = PyramidWFS(params, device).GetPSF(opd, sampling=4)[0]
-
-    flux = psf.sum(dim=(-2, -1))
-    assert torch.allclose(flux[0], mono.sum(), rtol=1e-3)
-    assert torch.all(flux[1:] <= flux[0]) and torch.all(flux[1:] > 0.9 * flux[0])
-
-    # area-integrating the pixel footprint shaves a few % off the sampled peak
-    assert torch.allclose(psf[0].max(), mono.max(), rtol=0.05)
-    peak_ratio = psf[0].max() / psf[1:].amax(dim=(-2, -1))
-    expected = (torch.tensor(wavelengths[1:], device=device) / wavelengths[0]) ** 2
-    assert torch.allclose(peak_ratio, expected, rtol=0.05)
-
-
-def test_get_psf_multi_wavelength_channels_share_optical_axis(tiny_wfs_params, device):
-    """Every wavelength's flat-wavefront PSF must be centred on the same pixel
-    as a monochromatic PSF (the fftshift optical axis, index N // 2), not
-    displaced by the resampling."""
-    psf = _flat_polychromatic_psf(tiny_wfs_params, device, [500e-9, 700e-9, 1000e-9])
-
-    H, W = psf.shape[-2:]
-    y = torch.arange(H, device=device, dtype=psf.dtype).view(-1, 1)
-    x = torch.arange(W, device=device, dtype=psf.dtype).view(1, -1)
-    total = psf.sum(dim=(-2, -1))
-    cy = (psf * y).sum(dim=(-2, -1)) / total
-    cx = (psf * x).sum(dim=(-2, -1)) / total
-
-    assert torch.allclose(cy, torch.full_like(cy, H // 2), atol=0.05)
-    assert torch.allclose(cx, torch.full_like(cx, W // 2), atol=0.05)
-
-
 def test_eval_train_round_trip_keeps_manually_frozen_parameter(pyramid_wfs):
     """eval() freezes everything, but train() must restore each parameter's own
     requires_grad flag instead of forcing all of them back to True."""
@@ -518,61 +317,13 @@ def test_eval_train_round_trip_keeps_manually_frozen_parameter(pyramid_wfs):
 
 
 # ---------------------------------------------------------------------------
-# GetPSF field of view in pixels and crop centering
+# Helpers for the backbone tests below (PSF tests: test_focal_plane_wfs.py)
 # ---------------------------------------------------------------------------
 
 def _base_wfs(Nres, device):
     params = {"Nres": Nres, "sampling": 3.0, "D": 1.0, "centralObstruction": 0.3,
               "useNoise": False, "Wavelength": 700e-9}
     return WFS(params, device)
-
-
-def test_get_psf_fov_pix_crop(device):
-    wfs = _base_wfs(12, device)
-    opd = 50e-9 * torch.randn(2, 12, 12, device=device)
-
-    assert wfs.GetPSF(opd, fov_pix=17).shape == (2, 17, 17)
-    # fov_pix = round(fov * sampling) is the same crop as fov
-    assert torch.equal(wfs.GetPSF(opd, fov_pix=18), wfs.GetPSF(opd, fov=6))
-    with pytest.raises(ValueError):
-        wfs.GetPSF(opd, fov=6, fov_pix=18)
-
-
-def test_get_psf_fov_larger_than_frame_raises(device):
-    """Nres = 12 at sampling 3 gives a 36-pixel frame (12 lambda/D): a crop up
-    to that size works and equals the full frame; anything larger raises
-    instead of slicing with a negative start."""
-    wfs = _base_wfs(12, device)
-    opd = 50e-9 * torch.randn(1, 12, 12, device=device)
-    full = wfs.GetPSF(opd)
-    assert full.shape[-1] == 36
-    assert torch.equal(wfs.GetPSF(opd, fov_pix=36), full)
-    assert torch.equal(wfs.GetPSF(opd, fov=12), full)
-    with pytest.raises(ValueError, match="exceeds the full PSF frame"):
-        wfs.GetPSF(opd, fov_pix=37)
-    with pytest.raises(ValueError, match="exceeds the full PSF frame"):
-        wfs.GetPSF(opd, fov=12.5)                  # round(37.5) = 38 pixels
-
-
-@pytest.mark.parametrize("Nres", [12, 13])      # even and odd full-frame sizes
-@pytest.mark.parametrize("size", [9, 10])       # odd and even crops
-def test_get_psf_crop_keeps_optical_axis_at_center(device, Nres, size):
-    """The unaberrated PSF peaks on the optical axis, pixel N // 2 of the full
-    frame; every crop must keep it at pixel size // 2."""
-    wfs = _base_wfs(Nres, device)
-    psf = wfs.GetPSF(torch.zeros(1, Nres, Nres, device=device), fov_pix=size)[0]
-    assert divmod(int(torch.argmax(psf)), size) == (size // 2, size // 2)
-
-
-def test_get_psf_same_parity_crop_unchanged(device):
-    """Crops whose parity matches the frame's are identical to the old
-    (N - size) // 2 crop."""
-    wfs = _base_wfs(12, device)
-    opd = 50e-9 * torch.randn(1, 12, 12, device=device)
-    full = wfs.GetPSF(opd)
-    N, size = full.shape[-1], 10
-    start = (N - size) // 2
-    assert torch.equal(wfs.GetPSF(opd, fov_pix=size), full[..., start:start + size, start:start + size])
 
 
 def test_propagator_collapse_wvl_false_skips_noise(tiny_wfs_params, device):
@@ -600,3 +351,270 @@ def test_propagator_collapse_wvl_false_skips_noise(tiny_wfs_params, device):
     assert per_wavelength.shape == (B, 3, wfs.Npix, wfs.Npix)
     assert torch.equal(per_wavelength, noiseless_per_wavelength)
     assert not torch.allclose(noisy, noiseless)
+
+
+# ---------------------------------------------------------------------------
+# Optical-train backbone (Ideas/26): chain, fields, plane masks
+# ---------------------------------------------------------------------------
+
+def _pyramid(tiny_wfs_params, device, keep_fields=True, **overrides):
+    from AI4AO.PyramidWFS import PyramidWFS
+
+    params = dict(tiny_wfs_params(modulation=overrides.pop("modulation", 0.0)), **overrides)
+    return PyramidWFS(params, device, keep_fields=keep_fields)
+
+
+def _channel_flux(u):
+    return (torch.abs(u) ** 2).sum(dim=(-2, -1))
+
+
+@pytest.mark.parametrize("modulation", [0.0, 2.0])
+def test_fields_shapes_units_and_flux_along_the_chain(tiny_wfs_params, device, modulation):
+    """keep_fields gives the incident field of every plane up to the stop and
+    None past it. Fields are in entrance-flux units: an unobstructed star
+    carries 1 at P0, and each channel's flux never increases along the chain
+    (each modulation step is a time sample carrying the full flux)."""
+    wfs = _pyramid(tiny_wfs_params, device, modulation=modulation, centralObstruction=0.0)
+    wfs.wavelength = torch.tensor([600e-9, 700e-9], device=device)
+    with torch.no_grad():
+        wfs(1e-7 * torch.randn(3, wfs.Nres, wfs.Nres, device=device))
+
+    Nstep = wfs.mask.shape[-3]
+    assert wfs.u_P0.shape == (3, 2, 1, wfs.Nres, wfs.Nres)
+    assert wfs.u_F1.shape == (3, 2, 1, wfs.Npix, wfs.Npix)
+    assert wfs.u_P2.shape == (3, 2, Nstep, wfs.Npix, wfs.Npix)
+    assert wfs.u_F3 is None
+
+    flux = [_channel_flux(u) for u in (wfs.u_P0, wfs.u_F1, wfs.u_P2)]
+    assert torch.allclose(flux[0], torch.ones_like(flux[0]), atol=1e-5)
+    for before, after in zip(flux, flux[1:]):
+        assert torch.all(after <= before + 1e-5)
+
+
+def test_obstructed_pupil_flux_is_one_and_f1_is_parseval(tiny_wfs_params, device):
+    wfs = _pyramid(tiny_wfs_params, device)
+    with torch.no_grad():
+        wfs(torch.zeros(1, wfs.Nres, wfs.Nres, device=device))
+    assert torch.allclose(_channel_flux(wfs.u_P0), torch.ones(1, 1, 1, device=device), atol=1e-5)
+    assert torch.allclose(_channel_flux(wfs.u_F1), _channel_flux(wfs.u_P0), atol=1e-5)
+    # The F1 field is centered: the flat-wavefront PSF peaks on the axis, pixel Npix // 2.
+    psf = torch.abs(wfs.u_F1[0, 0, 0]) ** 2
+    assert divmod(int(torch.argmax(psf)), wfs.Npix) == (wfs.Npix // 2, wfs.Npix // 2)
+
+
+def test_keep_fields_off_keeps_nothing_and_changes_nothing(tiny_wfs_params, device):
+    kept = _pyramid(tiny_wfs_params, device, keep_fields=True, modulation=1.0)
+    plain = _pyramid(tiny_wfs_params, device, keep_fields=False, modulation=1.0)
+    opd = 1e-7 * torch.randn(2, kept.Nres, kept.Nres, device=device)
+    with torch.no_grad():
+        assert torch.equal(kept(opd), plain(opd))
+    assert all(u is None for u in (plain.u_P0, plain.u_F1, plain.u_P2, plain.u_F3))
+
+
+def test_earlier_stop_is_a_view_of_the_same_train(tiny_wfs_params, device):
+    """stop='P0' gives |u_P0|**2; stop='F1' gives the masked F1 intensity, which
+    a pure-phase pyramid mask leaves equal to |u_F1|**2. Fields past the stop
+    are None."""
+    wfs = _pyramid(tiny_wfs_params, device)
+    opd = 1e-7 * torch.randn(2, wfs.Nres, wfs.Nres, device=device)
+    with torch.no_grad():
+        p0 = wfs.PropagateChain(opd, stop="P0")
+        assert torch.equal(p0, torch.abs(wfs.u_P0) ** 2) and wfs.u_F1 is None
+        f1 = wfs.PropagateChain(opd, stop="F1")
+        assert wfs.u_P2 is None
+    torch.testing.assert_close(f1, (torch.abs(wfs.u_F1) ** 2).expand_as(f1), rtol=1e-4, atol=1e-10)
+    with pytest.raises(ValueError):
+        wfs.PropagateChain(opd, stop="F3")
+
+
+def test_nmask_broadcast_across_planes(device):
+    """A plane with N channels combines with planes of 1; N != M raises."""
+    wfs = _base_wfs(12, device)
+    wfs.SetPlaneMask("P0", phase=torch.zeros(2, 12, 12, device=device))   # 3-D: 2 channels
+    wfs.SetMask(phaseMask=torch.zeros(wfs.Npix, wfs.Npix, device=device))  # 1 channel
+    opd = 1e-7 * torch.randn(1, 12, 12, device=device)
+    assert wfs.PropagateChain(opd).shape == (1, 1, 2, wfs.Npix, wfs.Npix)
+
+    wfs.SetMask(phaseMask=torch.zeros(3, wfs.Npix, wfs.Npix, device=device))
+    with pytest.raises(ValueError, match="don't broadcast"):
+        wfs.PropagateChain(opd)
+
+
+def test_three_d_plane_mask_is_never_a_wavelength_axis(device):
+    """With a 3-wavelength band, a 3-D (3, H, W) P0 mask is 3 channels shared by
+    every wavelength: channel k equals a run with mask k alone."""
+    wfs = _base_wfs(12, device)
+    wfs.wavelength = torch.tensor([600e-9, 700e-9, 800e-9], device=device)
+    masks = torch.rand(3, 12, 12, device=device)
+    opd = 1e-7 * torch.randn(1, 12, 12, device=device)
+
+    wfs.SetPlaneMask("P0", transmission=masks)
+    both = wfs.PropagateChain(opd, stop="F1")
+    assert both.shape == (1, 3, 3, wfs.Npix, wfs.Npix)
+    for k in range(3):
+        wfs.SetPlaneMask("P0", transmission=masks[k])
+        torch.testing.assert_close(both[:, :, k], wfs.PropagateChain(opd, stop="F1")[:, :, 0])
+
+
+def test_pupil_plane_phase_scales_with_chromatic_ratio(device):
+    """A P0 phase is in radians at lambda_c: the lambda channel of a band equals
+    a monochromatic run at lambda with the phase times lambda_c / lambda."""
+    band = [600e-9, 700e-9, 800e-9]
+    lambda_c = (band[0] + band[-1]) / 2
+    phase = torch.randn(12, 12, device=device)
+    opd = 1e-7 * torch.randn(2, 12, 12, device=device)
+
+    wfs = _base_wfs(12, device)
+    wfs.wavelength = torch.tensor(band, device=device)
+    wfs.SetPlaneMask("P0", phase=phase)
+    poly = wfs.PropagateChain(opd, stop="F1")
+    for i, wl in enumerate(band):
+        mono = _base_wfs(12, device)
+        mono.wavelength = wl
+        mono.SetPlaneMask("P0", phase=phase * lambda_c / wl)
+        torch.testing.assert_close(poly[:, i], mono.PropagateChain(opd, stop="F1")[:, 0], rtol=1e-4, atol=1e-9)
+
+
+def test_p2_mask_applies_at_the_stop(device):
+    """A P2 transmission multiplies the stop-plane field; without any F1 mask
+    P2 is P0 padded, so the frame is the masked pupil image."""
+    wfs = _base_wfs(12, device)
+    size = wfs.Nres + 2 * wfs._Pad()
+    stop_mask = torch.rand(size, size, device=device)
+    opd = torch.zeros(1, 12, 12, device=device)
+    open_frame = wfs.PropagateChain(opd)
+    wfs.SetPlaneMask("P2", transmission=stop_mask)
+    torch.testing.assert_close(wfs.PropagateChain(opd), open_frame * stop_mask**2, rtol=1e-4, atol=1e-9)
+
+
+def test_plane_mask_and_optics_validation(device):
+    from AI4AO.TorchPropagator import Hop
+
+    wfs = _base_wfs(12, device)
+    with pytest.raises(ValueError, match="12 x 12"):
+        wfs.SetPlaneMask("P0", phase=torch.zeros(10, 10, device=device))
+    with pytest.raises(ValueError):
+        wfs.SetPlaneMask("F3", phase=torch.zeros(12, 12, device=device))
+    with pytest.raises(ValueError):
+        Hop("fresnel")
+
+    for stop, hops in (("P2", {"A": Hop("fft"), "B": Hop("mft_inverse")}),
+                       ("P2", {"A": Hop("mft")}),
+                       ("F3", {"A": Hop("fft"), "B": Hop("fft"), "C": Hop("mft_inverse")})):
+        wfs.stop, wfs.hops = stop, hops
+        with pytest.raises(ValueError):
+            wfs._CheckOptics()
+
+
+# ---------------------------------------------------------------------------
+# MFT hops, pass/block focal windows and exact image shifts (Ideas/26 step 3)
+# ---------------------------------------------------------------------------
+
+def _mft_wfs(device, n_window, outside, Nres=12, keep_fields=True):
+    """Base WFS with MFT hops A -> B through an n_window focal window sampled
+    like the FFT grid (Npix / Nres pixels per lambda/D, axis at n // 2)."""
+    from AI4AO.TorchPropagator import Hop
+
+    wfs = _base_wfs(Nres, device)
+    wfs.keep_fields = keep_fields
+    wfs.hops = {"A": Hop("mft", n_out=n_window, sampling=wfs.Npix / wfs.Nres, center="fft"),
+                "B": Hop("mft_inverse", n_out=wfs.Npix)}
+    wfs.focal_outside = outside
+    wfs._CheckOptics()
+    return wfs
+
+
+def _fft_wfs(device, Nres=12):
+    wfs = _base_wfs(Nres, device)
+    wfs.keep_fields = True
+    return wfs
+
+
+def _embed(window, Npix):
+    """A centred (n, n) focal window placed on the Npix FFT grid (axis at N // 2)."""
+    n = window.shape[-1]
+    start = Npix // 2 - n // 2
+    full = torch.zeros(*window.shape[:-2], Npix, Npix, dtype=window.dtype, device=window.device)
+    full[..., start:start + n, start:start + n] = window
+    return full
+
+
+def test_full_window_mft_equals_fft(device):
+    """A full-grid MFT at the FFT sampling with the axis at N // 2 is the same
+    DFT: same F1 field (in entrance-flux units), and block mode with no mask
+    returns the padded pupil."""
+    mft, fft = _mft_wfs(device, 36, "block"), _fft_wfs(device)
+    opd = 1e-7 * torch.randn(2, 12, 12, device=device)
+    f_mft, f_fft = mft.PropagateChain(opd), fft.PropagateChain(opd)
+    torch.testing.assert_close(mft.u_F1, fft.u_F1, rtol=1e-4, atol=1e-6)
+    torch.testing.assert_close(mft.u_P2, fft.u_P2, rtol=1e-4, atol=1e-6)
+    torch.testing.assert_close(f_mft, f_fft, rtol=1e-4, atol=1e-8)
+
+
+def test_pass_mode_uniform_mask_leaves_the_field_unchanged(device):
+    wfs = _mft_wfs(device, 10, "pass")
+    opd = 1e-7 * torch.randn(2, 12, 12, device=device)
+    unmasked = wfs.PropagateChain(opd)
+    wfs.SetFocalMask(torch.zeros(10, 10, device=device))  # M = 1 + 0 * amp
+    torch.testing.assert_close(wfs.PropagateChain(opd), unmasked, rtol=1e-6, atol=1e-10)
+    pad = wfs._Pad()
+    torch.testing.assert_close(wfs.u_P2, torch.nn.functional.pad(wfs.u_P0, (pad,) * 4), rtol=1e-6, atol=1e-8)
+
+
+@pytest.mark.parametrize("outside", ["pass", "block"])
+def test_focal_window_matches_fft_reference(device, outside):
+    """A phase dot inside a 10-pixel window: pass mode equals the FFT with the
+    dot alone (light outside the window passes), block mode equals the FFT
+    with the dot times the window (a field stop)."""
+    from AI4AO.Utils import MakePupil
+
+    n, phi = 10, torch.pi / 2
+    dot = MakePupil(6, device)
+    profile = torch.zeros(n, n, device=device)
+    profile[2:8, 2:8] = dot
+    amp = torch.exp(torch.tensor(1j * phi, device=device)) - 1
+
+    mft, fft = _mft_wfs(device, n, outside), _fft_wfs(device)
+    focal = 1 + profile * amp  # the mask inside the window
+    if outside == "pass":
+        mft.SetFocalMask(profile, amp)  # M = 1 + profile * amp
+        full = _embed(focal, mft.Npix) + (_embed(torch.ones(n, n, device=device), mft.Npix) == 0)  # 1 outside
+    else:
+        mft.SetFocalMask(focal)  # M = profile * 1, 0 outside the window
+        full = _embed(focal, mft.Npix)
+    fft.SetMask(phaseMask=torch.angle(full).float(), transmisionMask=torch.abs(full).float())
+
+    opd = 1e-7 * torch.randn(2, 12, 12, device=device)
+    torch.testing.assert_close(mft.PropagateChain(opd), fft.PropagateChain(opd), rtol=1e-4, atol=1e-8)
+
+
+def test_exact_shift_by_whole_pixels_is_a_roll(device):
+    wfs = _base_wfs(12, device)
+    u = torch.randn(2, 1, 2, wfs.Npix, wfs.Npix, dtype=torch.cfloat, device=device)
+    wfs.SetImageShifts(torch.tensor([[3.0, -2.0], [0.0, 5.0]], device=device))
+    shifted = wfs._ShiftImages(u)
+    torch.testing.assert_close(shifted[:, :, 0], torch.roll(u[:, :, 0], (3, -2), dims=(-2, -1)), rtol=1e-5, atol=1e-5)
+    torch.testing.assert_close(shifted[:, :, 1], torch.roll(u[:, :, 1], (0, 5), dims=(-2, -1)), rtol=1e-5, atol=1e-5)
+
+
+def test_exact_shift_and_back_returns_the_field(device):
+    wfs = _base_wfs(12, device)
+    u = torch.randn(1, 1, 2, wfs.Npix, wfs.Npix, dtype=torch.cfloat, device=device)
+    shifts = torch.tensor([[1.37, -0.42], [-2.6, 0.9]], device=device)
+    wfs.SetImageShifts(shifts)
+    there = wfs._ShiftImages(u)
+    wfs.SetImageShifts(-shifts)
+    torch.testing.assert_close(wfs._ShiftImages(there), u, rtol=1e-5, atol=1e-5)
+
+
+def test_mft_hop_setters_are_guarded(device):
+    wfs = _mft_wfs(device, 10, "pass")
+    with pytest.raises(ValueError, match="SetFocalMask"):
+        wfs.SetMask(phaseMask=torch.zeros(wfs.Npix, wfs.Npix, device=device))
+    with pytest.raises(ValueError, match="SetFocalMask"):
+        wfs.SetPlaneMask("F1", phase=torch.zeros(10, 10, device=device))
+    with pytest.raises(ValueError, match="10 x 10"):
+        wfs.SetFocalMask(torch.zeros(8, 8, device=device))
+    fft = _fft_wfs(device)
+    with pytest.raises(ValueError, match="SetMask"):
+        fft.SetFocalMask(torch.zeros(10, 10, device=device))

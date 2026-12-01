@@ -342,7 +342,8 @@ PSF_WAVELENGTH = 700e-9
 
 
 def _psf_twin(device, Nres=24, Nact=7):
-    """Bare WFS (only GetPSF is used) and a DM in eval mode, plus a Zernike M2C."""
+    """Bare WFS (only its pupil and the default camera are used) and a DM in eval mode,
+    plus a Zernike M2C."""
     from AI4AO.TorchPropagator import WFS
     from AI4AO.DeformableMirror import DeformableMirror
     W = {"Nres": Nres, "sampling": 3.0, "D": 1.0, "centralObstruction": 0.3,
@@ -363,9 +364,14 @@ def _probes(M2C, columns, amplitude=1.0):
     return torch.stack(rows)
 
 
+def _camera(wfs, sampling, size):
+    from AI4AO.FocalPlaneWFS import FocalPlaneWFS
+    return FocalPlaneWFS.from_wfs(wfs, sampling=sampling, wavelength=PSF_WAVELENGTH, fov_pix=size)
+
+
 def _camera_psfs(wfs, dm, commands, sampling, size, static_opd=0.0):
     with torch.no_grad():
-        psf = wfs.GetPSF(dm(commands) + static_opd, sampling=sampling, wl=PSF_WAVELENGTH, fov_pix=size)
+        psf = _camera(wfs, sampling, size)(dm(commands) + static_opd)
     return psf / psf.sum(dim=(-2, -1), keepdim=True)
 
 
@@ -540,7 +546,7 @@ def test_psf_calibration_recovers_geometry_and_ncpa(device):
     with torch.no_grad():
         ramps = calibrator._tiptilt_basis()[1:]
         opd = dm_true(commands + ncpa_command) + PSF_WAVELENGTH / 32 * torch.einsum('nk,kwh->nwh', tiptilt, ramps)
-        psf = wfs.GetPSF(opd, sampling=sampling, wl=PSF_WAVELENGTH, fov_pix=size)
+        psf = _camera(wfs, sampling, size)(opd)
         psfs = torch.poisson(psf / psf.sum(dim=(-2, -1), keepdim=True) * 1e8 + 2.0) - 2.0   # background-subtracted
         psfs = psfs / psfs.sum(dim=(-2, -1), keepdim=True)
 

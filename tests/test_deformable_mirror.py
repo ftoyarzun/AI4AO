@@ -17,41 +17,41 @@ from AI4AO.DeformableMirror import DeformableMirror
     ("tangentialScaling", -0.03),
     ("anamorphosisAngle", -12.0),
 ])
-def test_scalar_property_round_trip(deformable_mirror, attr, value):
-    setattr(deformable_mirror, attr, torch.tensor([value]))
+def test_scalar_property_round_trip(deformable_mirror, device, attr, value):
+    setattr(deformable_mirror, attr, torch.tensor([value], device=device))
     result = getattr(deformable_mirror, attr)
-    assert torch.allclose(result, torch.tensor([value]), atol=1e-4)
+    assert torch.allclose(result, torch.tensor([value], device=device), atol=1e-4)
 
 
-def test_sign_property_round_trip(deformable_mirror):
-    deformable_mirror.sign = torch.tensor([3.5e-6])
-    assert torch.allclose(deformable_mirror.sign, torch.tensor([3.5e-6]), atol=1e-9)
+def test_sign_property_round_trip(deformable_mirror, device):
+    deformable_mirror.sign = torch.tensor([3.5e-6], device=device)
+    assert torch.allclose(deformable_mirror.sign, torch.tensor([3.5e-6], device=device), atol=1e-9)
 
 
-def test_grid_shift_property_round_trip(deformable_mirror):
-    value = torch.tensor([[1.5, -2.0]]).unsqueeze(-1).unsqueeze(-1)
+def test_grid_shift_property_round_trip(deformable_mirror, device):
+    value = torch.tensor([[1.5, -2.0]], device=device).unsqueeze(-1).unsqueeze(-1)
     deformable_mirror.grid_shift = value
     assert torch.allclose(deformable_mirror.grid_shift, value, atol=1e-4)
 
 
-def test_moffat_parameter_round_trip_and_validation(deformable_mirror):
-    deformable_mirror.moffatParameter = torch.tensor([3.0])
-    assert torch.allclose(deformable_mirror.moffatParameter, torch.tensor([3.0]), atol=1e-4)
+def test_moffat_parameter_round_trip_and_validation(deformable_mirror, device):
+    deformable_mirror.moffatParameter = torch.tensor([3.0], device=device)
+    assert torch.allclose(deformable_mirror.moffatParameter, torch.tensor([3.0], device=device), atol=1e-4)
 
     with pytest.raises(ValueError):
-        deformable_mirror.moffatParameter = torch.tensor([0.0])
+        deformable_mirror.moffatParameter = torch.tensor([0.0], device=device)
     with pytest.raises(ValueError):
-        deformable_mirror.moffatParameter = torch.tensor([-1.0])
+        deformable_mirror.moffatParameter = torch.tensor([-1.0], device=device)
 
 
-def test_mech_coupling_round_trip_and_validation(deformable_mirror):
-    deformable_mirror.mechCoupling = torch.tensor([0.4])
-    assert torch.allclose(deformable_mirror.mechCoupling, torch.tensor([0.4]), atol=1e-4)
+def test_mech_coupling_round_trip_and_validation(deformable_mirror, device):
+    deformable_mirror.mechCoupling = torch.tensor([0.4], device=device)
+    assert torch.allclose(deformable_mirror.mechCoupling, torch.tensor([0.4], device=device), atol=1e-4)
 
     with pytest.raises(ValueError):
-        deformable_mirror.mechCoupling = torch.tensor([0.0])
+        deformable_mirror.mechCoupling = torch.tensor([0.0], device=device)
     with pytest.raises(ValueError):
-        deformable_mirror.mechCoupling = torch.tensor([1.0])
+        deformable_mirror.mechCoupling = torch.tensor([1.0], device=device)
 
 
 def test_apply_and_get_misreg_round_trip(deformable_mirror):
@@ -88,17 +88,17 @@ def test_actuator_grid_and_if_shapes(deformable_mirror):
     assert deformable_mirror.IF.shape == (total_act, Nres, Nres)
 
 
-def test_if_is_zero_mean_over_pupil(deformable_mirror):
+def test_if_is_zero_mean_over_pupil(deformable_mirror, device):
     pupil = deformable_mirror.pupil
     if_over_pupil = deformable_mirror.IF[:, pupil]
     assert torch.allclose(
-        if_over_pupil.mean(dim=-1), torch.zeros(if_over_pupil.shape[0]), atol=1e-4
+        if_over_pupil.mean(dim=-1), torch.zeros(if_over_pupil.shape[0], device=device), atol=1e-4
     )
 
 
-def test_get_dm_shape_forward(deformable_mirror):
+def test_get_dm_shape_forward(deformable_mirror, device):
     total_act = int(deformable_mirror.totalAct.item())
-    coefs = torch.zeros(2, total_act)
+    coefs = torch.zeros(2, total_act, device=device)
     coefs[0, 0] = 1.0  # single-actuator command, batch 0
     # batch 1 stays all-zero
 
@@ -143,16 +143,16 @@ def test_save_and_load_calibration_round_trip(deformable_mirror, tiny_wfs_params
 # MakeZonalModes uses them -- see Ideas/09-per-actuator-dm-calibration.md).
 # ---------------------------------------------------------------------------
 
-def test_scalar_assignment_broadcasts_to_full_vector(deformable_mirror):
+def test_scalar_assignment_broadcasts_to_full_vector(deformable_mirror, device):
     total_act = int(deformable_mirror.totalAct.item())
-    deformable_mirror.sign = torch.tensor([4e-6])
+    deformable_mirror.sign = torch.tensor([4e-6], device=device)
     assert deformable_mirror.sign.shape == (total_act,)
-    assert torch.allclose(deformable_mirror.sign, torch.full((total_act,), 4e-6), atol=1e-9)
+    assert torch.allclose(deformable_mirror.sign, torch.full((total_act,), 4e-6, device=device), atol=1e-9)
 
 
-def test_per_actuator_vector_stored_exactly(deformable_mirror):
+def test_per_actuator_vector_stored_exactly(deformable_mirror, device):
     total_act = int(deformable_mirror.totalAct.item())
-    vector = torch.linspace(1.0, 2.0, total_act)
+    vector = torch.linspace(1.0, 2.0, total_act, device=device)
     deformable_mirror.moffatParameter = vector
     assert torch.allclose(deformable_mirror.moffatParameter, vector, atol=1e-4)
 
@@ -196,12 +196,12 @@ def test_if_depends_only_on_mean_sign_when_flag_false(deformable_mirror):
     assert torch.allclose(if_a, if_b, atol=1e-9)
 
 
-def test_gradient_independent_per_actuator_when_flag_true(deformable_mirror):
+def test_gradient_independent_per_actuator_when_flag_true(deformable_mirror, device):
     total_act = int(deformable_mirror.totalAct.item())
     deformable_mirror.per_actuator_calibration = True
     deformable_mirror.MakeZonalModes()
 
-    weights = torch.arange(1, total_act + 1, dtype=torch.float32)
+    weights = torch.arange(1, total_act + 1, dtype=torch.float32, device=device)
     loss = (deformable_mirror.IF.reshape(total_act, -1).pow(2).sum(dim=-1) * weights).sum()
     loss.backward()
 
@@ -211,12 +211,12 @@ def test_gradient_independent_per_actuator_when_flag_true(deformable_mirror):
     assert grad.unique().numel() > 1
 
 
-def test_gradient_tied_per_actuator_when_flag_false(deformable_mirror):
+def test_gradient_tied_per_actuator_when_flag_false(deformable_mirror, device):
     total_act = int(deformable_mirror.totalAct.item())
     deformable_mirror.per_actuator_calibration = False
     deformable_mirror.MakeZonalModes()
 
-    weights = torch.arange(1, total_act + 1, dtype=torch.float32)
+    weights = torch.arange(1, total_act + 1, dtype=torch.float32, device=device)
     loss = (deformable_mirror.IF.reshape(total_act, -1).pow(2).sum(dim=-1) * weights).sum()
     loss.backward()
 
