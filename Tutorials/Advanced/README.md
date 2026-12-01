@@ -38,6 +38,8 @@ One fixed instrument (`CNNComparison_params.py`, a modulated Pyramid WFS + 17-ac
 | `TwoStageAO.ipynb` | Two cascaded AO stages: modulated Pyramid "woofer" + vZWFS "tweeter" |
 | `DualSensorFusion.ipynb` | Pyramid + ZWFS sensing the same residual concurrently, fused into one reconstructor driving one DM |
 | `SelfShapingMask.ipynb` | Learns a free-form WFS phase mask jointly with its CNN reconstructor, vs. a Pyramid baseline |
+| `FocalPlaneDiversityWFS.ipynb` | `FocalPlaneWFS` as a wavefront sensor: plain camera vs. defocus diversity vs. an asymmetric pupil split (A, 1 − A) vs. a learned diversity, with linear, gradient-descent and CNN reconstructors, against a modulated Pyramid. Uses the `basics/` demo instrument (`../../basics/wfs_params_exp.py`) at better seeing. |
+| `CoronagraphDesign.ipynb` | Lyot, APLC and charge-4 vortex (vector and scalar) on obstructed and unobstructed pupils, with plane-by-plane views (masks and intensities at P0, F1, P2, F3, for the star and a companion), light budgets, low-order and per-wavelength leaks, and a dot × Lyot-stop scan. Then an APLC learned for dark-hole contrast under AO residuals, every design behind the Pyramid + linear AO loop vs. r0, companions (throughput vs separation, RDI, 5σ curves, SNR), and three-wavelength spectral differential imaging (`collapse_wvl=False`) with a static aberration and an absorbing companion. Uses the `basics/` demo instrument. |
 
 ## `PSF/` — science-PSF techniques
 

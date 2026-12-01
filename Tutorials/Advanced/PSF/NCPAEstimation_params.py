@@ -19,15 +19,15 @@ NCPAParams dict for the probes and the fit.
 
 ## Telescope/aperture parameters. The WFS's own sensing path (mask, noise) is
 ## never exercised by this notebook -- only wfs.pupil/D/Nres (aperture
-## geometry) and wfs.wavelength (the default GetPSF wavelength, overridable
-## via NCPAParams["ScienceWavelength"]) matter here.
+## geometry, copied by the FocalPlaneWFS cameras built from it) matter here.
+## The cameras image at NCPAParams["ScienceWavelength"].
 WFSParams = dict(
     {
         "Nres": 48,
         "sampling": 3,
         "D": 1.8,
         "centralObstruction": 0.3,
-        "useNoise": False,  # internal calibration source; GetPSF itself never adds noise anyway
+        "useNoise": False,  # internal calibration source; the cameras built from it are noiseless anyway
         "Wavelength": 700e-9,
     }
 )
@@ -55,11 +55,11 @@ DMParams = dict(
 ## estimate_psf_sampling and the frames from the camera.
 NCPAParams = dict(
     {
-        "ScienceWavelength": 635e-9,  # GetPSF's wl= override; the science camera and the WFS
+        "ScienceWavelength": 635e-9,  # the camera's wavelength; the science camera and the WFS
                                        # sensing path need not share a wavelength.
         "TrueSampling": 130 / 48,     # demo only: plate scale (pixels per lambda/D) of the synthetic
-                                       # images; a value GetPSF can produce exactly (Npix / Nres)
-        "PSFWindow": 96,              # camera window in pixels (GetPSF's fov_pix)
+                                       # images; the (MFT) camera uses any value exactly
+        "PSFWindow": 96,              # camera window in pixels (the camera's fov_pix)
         "Photons": 1e7,               # demo only: photons per frame
         "BackgroundCounts": 1.0,      # demo only: background per pixel, in photons
         # Probes: M2C columns (Noll ordering, AI4AO/PhaseDataset.py:Zernike): 0-1 are tip/tilt
