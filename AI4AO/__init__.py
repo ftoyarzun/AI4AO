@@ -1,5 +1,7 @@
 from .paths import DATA_DIR, get_data_dir, instrument_dir
-from .TorchPropagator import WFS
+from .TorchPropagator import WFS, Companion
+from .FocalPlaneWFS import FocalPlaneWFS
+from .Coronagraph import Coronagraph, DotOcculter, Occulter, VortexOcculter
 from .PhaseDataset import PhaseDataset
 from .InfinitePhaseScreen import InfinitePhaseScreen
 from .PSFDataset import PSFModel, PSFDataset

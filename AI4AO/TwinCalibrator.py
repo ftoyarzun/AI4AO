@@ -3,6 +3,7 @@ from pathlib import Path
 import numpy as np
 import torch
 import matplotlib.pyplot as plt
+from .FocalPlaneWFS import FocalPlaneWFS
 from .Utils import imshow_multiple, fused_optimizer_supported
 from .paths import get_data_dir
 from IPython.display import display, clear_output
@@ -78,8 +79,16 @@ class TwinCalibrator:
 
     STATIC_OPD_MODES = ("pixel", "dm", "dm+pixel")
 
-    def __init__(self, wfs, dm, device):
+    def __init__(self, wfs, dm, device, camera=None):
+        """`camera` (a FocalPlaneWFS) images the science-path PSFs of
+        `psf_model`, `rough_calibrate_dm_to_psfs`, `fit_dm_to_psfs` and
+        `estimate_ncpa`. The default is `wfs` itself when it is a
+        FocalPlaneWFS, otherwise FocalPlaneWFS.from_wfs(wfs). The iMat and
+        pupil-reference fits always use `wfs`."""
         self.wfs = wfs
+        if camera is None:
+            camera = wfs if isinstance(wfs, FocalPlaneWFS) else FocalPlaneWFS.from_wfs(wfs)
+        self.camera = camera
         self.dm = dm
         self.device = device
 
@@ -648,14 +657,15 @@ class TwinCalibrator:
         tip-tilt of the last PSF fit or rough search::
 
             I = P / sum(P),
-            P = GetPSF(dm(c) + NCPA - TT(NCPA) + TT(a), pupil=ref_pupil,
-                       sampling, wl=wavelength, fov_pix=H)
+            P = camera(dm(c) + NCPA - TT(NCPA) + TT(a), pupil=ref_pupil)
+                with the camera at `sampling`, `wavelength` and fov_pix=H
 
         There is no background term: subtract the background from the camera
         frames before normalizing them.
 
         `sampling` is in pixels per lambda/D (e.g. from `estimate_psf_sampling`);
-        GetPSF uses the closest value its padding allows.
+        an MFT camera (the default) uses it exactly, an FFT camera the closest
+        value its padding allows.
         """
         return self._psf_model(commands, self._psf_sampling(sampling), wavelength)
 
@@ -875,12 +885,17 @@ class TwinCalibrator:
         return getattr(self, "_psf_tiptilt", None)
 
     def _psf_sampling(self, sampling, report=False):
-        """The sampling GetPSF actually uses for `sampling`: its padding only
-        gives Npix / Nres, in steps of 2 / Nres."""
+        """The sampling the camera actually uses for `sampling`: exactly
+        `sampling` for an MFT camera; for an FFT camera (``propagation="fft"``)
+        its padding only gives Npix / Nres, in steps of 2 / Nres."""
+        if getattr(self.camera, "propagation", "fft") == "mft":
+            if report:
+                print(f"PSF sampling: {sampling:.4f} pixels per lambda/D (exact, MFT camera)")
+            return sampling
         Nres = self.wfs.Nres
         effective = (Nres + 2 * (int(np.round(Nres * (sampling - 1))) // 2)) / Nres
         if report:
-            print(f"PSF sampling: requested {sampling:.4f}, GetPSF uses {effective:.4f} "
+            print(f"PSF sampling: requested {sampling:.4f}, the camera uses {effective:.4f} "
                   f"({100 * (effective / sampling - 1):+.2f}%) pixels per lambda/D")
         return effective
 
@@ -900,8 +915,8 @@ class TwinCalibrator:
         ramps = self._tiptilt_basis()[1:]
         opd = opd + wavelength / self.wfs.Nres * torch.einsum('nk,kwh->nwh', self._psf_tiptilt, ramps)
 
-        psf = self.wfs.GetPSF(opd, pupil=self.ref_pupil, sampling=sampling, wl=wavelength,
-                              fov_pix=self._psf_window)
+        with self.camera.configured(sampling=sampling, wavelength=wavelength, fov_pix=self._psf_window):
+            psf = self.camera(opd, pupil=self.ref_pupil)
         return psf / psf.sum(dim=(-2, -1), keepdim=True)
 
     def _tiptilt_basis(self):

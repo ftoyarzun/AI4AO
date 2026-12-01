@@ -1,7 +1,7 @@
 import torch # type: ignore[import]
 import torch.nn as nn # type: ignore[import]
 import numpy as np
-from .TorchPropagator import WFS
+from .TorchPropagator import WFS, Hop
 from .Utils import MakePupil
 
 class ZernikeWFS(WFS):
@@ -12,8 +12,12 @@ class ZernikeWFS(WFS):
     single dot (default diameter 2 lambda_c/D, depth pi/2), or ``"vzwfs"`` (and
     aliases) for two masks of opposite-sign depths. ``Use_MTF=True`` propagates
     with a zoomed matrix Fourier transform of ``MTF_upscale`` (better sampling of
-    the small dot); ``False`` uses the plain FFT. The dot ``depths``,
-    ``diameters`` and ``positions`` are learnable parameters.
+    the small dot): an MFT window around the dot, in "pass" mode (light outside
+    it is unchanged), and an exact Fourier shift of each channel's pupil image.
+    ``False`` uses the plain FFT, with tilt ramps that separate the pupil images.
+    The dot ``depths``, ``diameters`` and ``positions`` are learnable parameters
+    (on the MTF path the window size follows the diameter, so the diameter gets
+    no gradient there).
 
     Examples
     --------
@@ -29,8 +33,8 @@ class ZernikeWFS(WFS):
     torch.Size([2, 120, 120])
     """
 
-    def __init__(self, ParamsDict, device):
-        super().__init__(ParamsDict, device)
+    def __init__(self, ParamsDict, device, keep_fields=False):
+        super().__init__(ParamsDict, device, keep_fields=keep_fields)
 
         self.MTF_focal_upscale = ParamsDict["MTF_upscale"]
         self.use_MTF = ParamsDict["Use_MTF"]
@@ -53,14 +57,31 @@ class ZernikeWFS(WFS):
 
         self.initialized = True
     
+    def ConfigureOptics(self):
+        """FFT path: the base train (FFT hops A and B, stop at P2). MTF path: an
+        MFT window of ``int(sampling * MTF_upscale * diameter)`` pixels at
+        ``sampling * MTF_upscale`` pixels per lambda_c/D around the dot (axis at
+        (N - 1) / 2), in "pass" mode, back to the Npix pupil grid. The window
+        size follows the dot diameter, so BuildMask calls this again."""
+        if not self.use_MTF:
+            return super().ConfigureOptics()
+        focal_sampling = self.sampling * self.MTF_focal_upscale
+        Nf = int(self.sampling * self.MTF_focal_upscale * self.diameters[0])
+        self.stop = "P2"
+        self.hops = {"A": Hop("mft", n_out=Nf, sampling=focal_sampling, center="geometric"),
+                     "B": Hop("mft_inverse", n_out=self.Npix)}
+        self.focal_outside = "pass"
+        self.image_shifts = None
+        self._CheckOptics()
+
     def BuildMask(self):
-        if self.use_MTF is False:
+        if not self.use_MTF:
             self.phaseMask = self.BuildZernikeMaskFFT()
             self.SetMask(phaseMask=self.phaseMask)
-
-        if self.use_MTF is True:
-            self.phaseMask, self.transmisionMask = self.BuildZernikeMaskMFT()
-            self.SetMask(phaseMask=self.phaseMask, transmisionMask=self.transmisionMask)
+        else:
+            self.ConfigureOptics()
+            profile, amp = self.BuildZernikeMaskMFT()
+            self.SetFocalMask(profile, amp)
 
     
     def BuildZernikeMaskFFT(self):
@@ -94,37 +115,35 @@ class ZernikeWFS(WFS):
         return phaseMask + zernike_mask
     
     def BuildZernikeMaskMFT(self):
-        """Builds the MTF-path masks: a (1, Nmask, N, N) hard-edged dot
-        transmission shared by every wavelength, and a (Nwavelength, Nmask, 1, 1)
-        phase depth.
+        """Builds the MTF-path focal mask in SetFocalMask's pass-mode form, and
+        sets the per-channel image shifts.
 
-        As on the FFT path, the dot diameter is in lambda_c/D and the depth in
-        radians at lambda_c. The dot is a fixed angle, which MakeMTFMatrices
-        models by scaling the focal window per wavelength, so the transmission
-        needs no wavelength axis. The depth scales as lambda_c / lambda (a fixed
+        Returns ``(profile, amp)``: the hard-edged dot filling the (N, N)
+        window, shared by every wavelength and mask channel, and
+        ``amp = exp(1j * depth * lambda_c / lambda) - 1``, (Nwavelength, Nmask,
+        1, 1). As on the FFT path, the dot diameter is in lambda_c/D and the
+        depth in radians at lambda_c. The dot is a fixed angle, which the MFT
+        hops model by scaling the window per wavelength, so the profile needs
+        no wavelength axis. The depth scales as lambda_c / lambda (a fixed
         optical step, glass dispersion ignored).
+
+        Each channel's pupil image is moved by ``positions / (2 pi) * Npix``
+        pixels (row, col) with an exact Fourier shift of its field at the
+        detector (WFS.SetImageShifts), the same displacement as the FFT path's
+        tilt ramps.
         """
         ratio = self.ChromaticRatio().view(-1, 1, 1, 1)  # (Nwavelength, 1, 1, 1), exactly 1 for one wavelength
-        N = int(self.sampling * self.MTF_focal_upscale * self.diameters[0])
-        phaseMask = torch.ones(1, self.number_of_masks, 1, 1, device=self.device, dtype=torch.float32)
-        transmisionMask = MakePupil(N, self.device)
-        transmisionMask = transmisionMask.repeat(1, self.number_of_masks, 1, 1)
-        phaseMask= phaseMask * (self.depths.view(1, self.number_of_masks, 1, 1) * ratio)  # (Nwavelength, Nmask, 1, 1)
-        self.MakeMTFMatrices(self.diameters[0])
+        depth = torch.ones(1, self.number_of_masks, 1, 1, device=self.device, dtype=torch.float32)
+        depth = depth * (self.depths.view(1, self.number_of_masks, 1, 1) * ratio)  # (Nwavelength, Nmask, 1, 1)
+        amp = torch.exp(1j * depth) - 1
+        profile = MakePupil(self.hops["A"].n_out, self.device)
 
         frame_center = torch.ones((self.number_of_masks, 2), device=self.device, dtype=torch.float32) * self.Npix // 2
         pupil_center = (frame_center + self.positions / 2 / np.pi * self.Npix)
         self.pupil_centers = np.round(pupil_center.detach().cpu().numpy()).astype(np.int32)
+        # (row, col) offset of each pupil image from the frame centre, unrounded
+        self.SetImageShifts(pupil_center - frame_center)
 
-        # Unrounded (row, col) pixel offset from frame center, used by
-        # WFS.ShiftPupilImages for a sub-pixel, both-axes pupil-image shift --
-        # column 0 is the row (dims=-2) component, column 1 the col (dims=-1)
-        # component, matching BuildZernikeMaskFFT's positions/coords pairing.
-        pupil_shift = pupil_center - frame_center
-        self.pupil_shift_row = pupil_shift[:, 0]
-        self.pupil_shift_col = pupil_shift[:, 1]
-        self.BuildShiftGrid(self.pupil_shift_row, self.pupil_shift_col)
-
-        return phaseMask, transmisionMask
+        return profile, amp
     
 

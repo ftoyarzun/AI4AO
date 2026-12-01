@@ -31,8 +31,8 @@ class PyramidWFS(WFS):
     (4, 2)
     """
 
-    def __init__(self, ParamsDict, device):
-        super().__init__(ParamsDict, device)
+    def __init__(self, ParamsDict, device, keep_fields=False):
+        super().__init__(ParamsDict, device, keep_fields=keep_fields)
 
         self.initialized = False
 
@@ -89,9 +89,6 @@ class PyramidWFS(WFS):
         pupil_center = torch.round(pupil_center).to(dtype=torch.int).cpu().detach().numpy()
         return pupil_center
     
-    def PropagateField(self, uin, uin_padded):
-        self.FFTPropagator(uin_padded)
-
     def BuildPrismMask(self, pupil_proportion):
         """Model a dispersing prism in front of the pyramid: each wavelength's
         four pupil images are displaced along the facet diagonals, so across the

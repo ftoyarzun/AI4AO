@@ -8,7 +8,9 @@ class FramePreprocess:
     Turns raw WFS detector frames into the input of a reconstructor network.
 
     ``ProcessFrame`` crops one image per pupil around ``wfs.pupil_centers``
-    (``Nres + Extract_pupils_pad`` pixels), bins it by ``Bin_factor``, subtracts
+    (``Nres + Extract_pupils_pad`` pixels, or ``wfs.crop_size`` when the sensor
+    defines one, e.g. the whole frame of a ``FocalPlaneWFS``), bins it by
+    ``Bin_factor``, subtracts
     the reference (``Substract_Reference``) and normalizes it. With
     ``add_pupil_noise=True`` (the default, for training) each crop is jittered
     in position (``Center_noise`` pixels) and size (``Pupil_size_noise``) so the
@@ -45,7 +47,9 @@ class FramePreprocess:
         self.Pupil_size_noise = wfsParams["Pupil_size_noise"]
         self.wfs = wfs
 
-        self.Ncrop = self.Nres + self.Extract_pupils_pad
+        # A sensor that images something other than pupils (a FocalPlaneWFS) gives its own crop size.
+        crop_size = getattr(wfs, "crop_size", None)
+        self.Ncrop = int(crop_size) if crop_size is not None else self.Nres + self.Extract_pupils_pad
         self.Nout = self.Ncrop // self.bin_factor
         self.crop_center_offset = self.Ncrop // 2 - (self.Ncrop - 1) / 2
 

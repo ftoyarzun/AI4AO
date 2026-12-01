@@ -30,6 +30,7 @@ import torch.nn as nn # type: ignore[import]
 import matplotlib.pyplot as plt
 from tqdm import tqdm
 
+from .FocalPlaneWFS import FocalPlaneWFS
 from .paths import ensure_parent
 from .Utils import DelayLine, fused_optimizer_supported, seed_everything
 
@@ -352,13 +353,16 @@ class Trainer:
     """
 
     def __init__(self, wfs, framePreprocessor, dm, M2C, phaseReconstructor=None, dataset=None,
-                 loss=None, optimizer=None):
+                 loss=None, optimizer=None, camera=None):
         """`phaseReconstructor`, `loss` and `optimizer` are optional, so a comparison can build
         one trainer for the twin alone and pass its networks to train_many/evaluate_many.
-        `dataset` is required (its default only lets the arguments before it be optional)."""
+        `dataset` is required (its default only lets the arguments before it be optional).
+        `camera` (a FocalPlaneWFS) makes the PSFs of the evaluation metrics; the default is
+        FocalPlaneWFS.from_wfs(wfs): the same telescope, noiseless, at the WFS wavelength."""
         if dataset is None:
             raise TypeError("Trainer needs a dataset")
         self.wfs = wfs
+        self._camera = camera
         self.framePreprocessor = framePreprocessor
         self.dm = dm
         self.M2C = M2C
@@ -372,6 +376,14 @@ class Trainer:
 
         self.z_inv = torch.linalg.pinv(dm(M2C.T).flatten(start_dim = -2))
 
+    @property
+    def camera(self):
+        """The FocalPlaneWFS of the PSF metrics; FocalPlaneWFS.from_wfs(wfs), built on
+        first use, unless one was given."""
+        if self._camera is None:
+            self._camera = FocalPlaneWFS.from_wfs(self.wfs)
+        return self._camera
+
     def _require_reconstructor(self, what):
         if self.phaseReconstructor is None:
             raise ValueError(f"Trainer.{what} needs a phaseReconstructor, and this trainer was built "
@@ -384,6 +396,8 @@ class Trainer:
             self.dm.eval()
         if self.wfs.training:
             self.wfs.eval()
+        if self.camera.training:
+            self.camera.eval()
 
     # -----------------------------------------------------------------
     # Training
@@ -693,9 +707,10 @@ class Trainer:
         fly over frames i >= int(record_start * n_steps), over the telescope aperture
         (wfs.pupil, central obstruction excluded: the OPD behind it is neither sensed
         nor seen by the science path, so it must not count):
-        nm_rms (residual OPD, nm RMS), strehl (PSF peak / diffraction-limited peak, mean)
-        and strehl_marechal (exp(-mean per-frame, per-sample piston-free residual phase
-        variance), at the WFS wavelength, the band mean if polychromatic). With
+        nm_rms (residual OPD, nm RMS), strehl (PSF peak / diffraction-limited peak, mean,
+        from self.camera at psf_sampling and psf_fov) and strehl_marechal (exp(-mean
+        per-frame, per-sample piston-free residual phase variance), at the camera
+        wavelength, the band mean if polychromatic). With
         record_start <= loop_start the first recorded frames are uncorrected (the old
         evaluate window, loop_start=0.3). Returns (metrics, EvaluationResult or None);
         the trajectories are stacked only when keep_trajectories."""
@@ -711,9 +726,10 @@ class Trainer:
 
         record_from = int(n_steps * record_start)
         pupil = self.wfs.pupil.bool()
-        peak0 = self.wfs.GetPSF(torch.zeros_like(opd_gt[:1]), pupil_gt[:1], psf_sampling, psf_fov)
+        with self.camera.configured(sampling=psf_sampling, fov=psf_fov):
+            peak0 = self.camera(torch.zeros_like(opd_gt[:1]), pupil_gt[:1])
         peak0 = peak0.flatten(1).amax(1)[0]
-        wavelength = torch.as_tensor(self.wfs.wavelength, dtype=torch.float64).reshape(-1).mean()
+        wavelength = torch.as_tensor(self.camera.wavelength, dtype=torch.float64).reshape(-1).mean()
         k = 2 * math.pi / float(wavelength)
         sum_sq = torch.zeros((), dtype=torch.float64, device=self.device)
         sum_strehl = torch.zeros((), dtype=torch.float64, device=self.device)
@@ -728,7 +744,8 @@ class Trainer:
                 opd_gt, pupil_gt = batch["opd"], batch["pupil"]
             residual_opd = opd_gt - opd_reconstructed
             wfs_frames = self.wfs(residual_opd, pupil_gt)
-            psf = self.wfs.GetPSF(residual_opd, pupil_gt, psf_sampling, psf_fov)
+            with self.camera.configured(sampling=psf_sampling, fov=psf_fov):
+                psf = self.camera(residual_opd, pupil_gt)
             z_output = reconstruct(wfs_frames, residual_opd)
             line.push(z_output)              # pushed every frame, also before the loop closes
             if i > n_steps * loop_start:

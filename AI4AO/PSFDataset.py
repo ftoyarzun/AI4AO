@@ -8,8 +8,11 @@ OPD PSD -> OTF -> PSF (long exposure), plus single short-exposure draws.
 PSFDataset draws random parameters from the same params dicts and
 distributions as PhaseDataset and returns batches of PSFs.
 
-The PSF grid, pupil and normalization are those of WFS.GetPSF, so with every
-aberration switched off PSFModel.PSF reproduces GetPSF exactly.
+The PSF grid, pupil and units are those of the camera (a FocalPlaneWFS). The
+OTF needs an FFT grid (the pupil zero-padded to N pixels), so the camera is
+run at its exact sampling N / Nres, where its MFT is the same DFT as an FFT.
+With every aberration switched off PSFModel.PSF reproduces the camera's PSF
+exactly, in entrance-flux units.
 
 See Ideas/14-PSFDataset.md for the design and the math.
 """
@@ -19,6 +22,7 @@ import numpy as np
 import torch  # type: ignore[import]
 from torch.utils.data import Dataset  # type: ignore[import]
 
+from .FocalPlaneWFS import FocalPlaneWFS
 from .Utils import CenterCrop
 
 from .PSD import (
@@ -60,7 +64,7 @@ def _AsRange(value, name):
 class PSFGrid:
     """
     Frequency/lag grids and the diffraction OTF for one PSF sampling: the
-    WFS.GetPSF grid, i.e. the Nres-pixel pupil zero-padded to N pixels.
+    camera's FFT grid, i.e. the Nres-pixel pupil zero-padded to N pixels.
 
     Attributes:
         N (int): grid size; sampling (float): effective sampling N / Nres;
@@ -119,16 +123,19 @@ class PSFModel:
     them.
 
     Args:
-        wfs (WFS): supplies the pupil (with central obstruction), D, Nres and
-            the GetPSF convention. Any WFS subclass works; only GetPSF is used.
+        wfs (WFS): the sensing WFS: its pupil, D and Nres, and its wavelength
+            for the WFS noise PSD. Any WFS subclass works.
         WFSParams, AtmosParams, LoopParams, DMParams, PSFParams (dict): instrument
             params dicts (see the "Params reference" page of the documentation
             for the PSFParams keys).
         terms (tuple): error terms to include, a subset of ALL_TERMS.
         psd_integral (str): "grid" takes the residual variance as the sum over
-            the PSD grid, like GetPSF(PhaseDataset) screens; "infinite" adds the
-            analytic Kolmogorov tail beyond the grid (maoppy), better for
-            fitting real data.
+            the PSD grid, like camera PSFs of PhaseDataset screens; "infinite"
+            adds the analytic Kolmogorov tail beyond the grid (maoppy), better
+            for fitting real data.
+        camera (FocalPlaneWFS, optional): images the static/diffraction OTF and
+            the short exposures; default FocalPlaneWFS.from_wfs(wfs). Its
+            sampling, field of view and wavelength are set for each call.
 
     Examples:
         >>> import torch
@@ -153,7 +160,7 @@ class PSFModel:
     """
 
     def __init__(self, wfs, WFSParams, AtmosParams, LoopParams, DMParams, PSFParams, device,
-                 terms=ALL_TERMS, psd_integral="grid"):
+                 terms=ALL_TERMS, psd_integral="grid", camera=None):
         unknown = set(terms) - set(ALL_TERMS)
         if unknown:
             raise ValueError(f"Unknown PSF terms {sorted(unknown)}; choose from {ALL_TERMS}")
@@ -161,6 +168,7 @@ class PSFModel:
             raise ValueError("psd_integral must be 'grid' or 'infinite'")
 
         self.wfs = wfs
+        self.camera = camera if camera is not None else FocalPlaneWFS.from_wfs(wfs)
         self.device = device
         self.terms = tuple(terms)
         self.psd_integral = psd_integral
@@ -223,7 +231,7 @@ class PSFModel:
     # ------------------------------------------------------------------
 
     def GridSize(self, sampling):
-        """Grid size N that WFS.GetPSF uses at this sampling."""
+        """Size N of the FFT grid of the OTF at this sampling (the camera's FFT grid)."""
         return self.Nres + 2 * int(np.round(self.Nres * (sampling - 1)) // 2)
 
     def AllowedSamplings(self):
@@ -440,11 +448,17 @@ class PSFModel:
 
     def TelescopeOTF(self, static_opd, grid):
         """Static/diffraction OTF (unshifted, zero lag at [0, 0]) on `grid`,
-        from WFS.GetPSF, so it shares GetPSF's pupil, padding and normalization."""
+        from the camera's PSF, so it shares the camera's pupil, padding and
+        entrance-flux units."""
         if static_opd is None:
             static_opd = torch.zeros(1, self.Nres, self.Nres, device=self.device)
-        psf = self.wfs.GetPSF(static_opd, sampling=grid.sampling, wl=self.wavelength)
+        psf = self._CameraPSF(static_opd, grid)
         return torch.fft.ifft2(torch.fft.ifftshift(psf, dim=(-2, -1)), dim=(-2, -1))
+
+    def _CameraPSF(self, opd, grid):
+        """The camera's full-frame PSF of `opd` on `grid`, at the model wavelength."""
+        with self.camera.configured(sampling=grid.sampling, fov_pix=grid.N, wavelength=self.wavelength):
+            return self.camera(opd)
 
     def OTF(self, params, psd=None):
         """Long-exposure OTF, (B, N, N) complex, unshifted (zero lag at [0, 0]):
@@ -473,14 +487,14 @@ class PSFModel:
         return self.CropFOV(psf.clamp_min(0), params)
 
     def CropFOV(self, psf, params=None):
-        """Centre crop to the field of view (lambda/D), exactly as WFS.GetPSF does."""
+        """Centre crop to the field of view (lambda/D), exactly as the camera does."""
         fov = self.FOV(params)
         if fov is None:
             return psf
         return CenterCrop(psf, int(np.round(fov * self.Sampling(params))))
 
     def PSF(self, params):
-        """Long-exposure PSF (B, H, W), in WFS.GetPSF units."""
+        """Long-exposure PSF (B, H, W), in the camera's entrance-flux units."""
         return self.PSFFromOTF(self.OTF(params), params)
 
     def Strehl(self, otf):
@@ -492,7 +506,7 @@ class PSFModel:
         """
         One instantaneous PSF per sample (B, H, W): a random residual screen
         drawn from the residual PSD, plus the static map and a random jitter
-        tilt, imaged with WFS.GetPSF at params' sampling and field of view.
+        tilt, imaged with the camera at params' sampling and field of view.
         Draws are independent (not a time series); on average they converge to
         PSF(params) for psd_integral="grid". Uses the global torch RNG; pass
         `noise` (complex (B, N, N)) to fix the screen.
@@ -515,7 +529,7 @@ class PSFModel:
             tilt_y = (theta[:, 0] * sin + theta[:, 1] * cos).view(-1, 1, 1)
             opd = opd + tilt_x * self.pupil_x + tilt_y * self.pupil_y
 
-        psf = self.wfs.GetPSF(opd, sampling=sampling, wl=self.wavelength)
+        psf = self._CameraPSF(opd, grid)
         return self.CropFOV(psf, params)
 
 
@@ -538,13 +552,13 @@ class PSFDataset(Dataset):
     __getitem__ call draws a fresh, independent batch.
 
     Batch dict:
-        psf (B, H, W), psf_short (B, H, W) if return_short_exposure,
+        psf (B, H, W) in entrance-flux units, psf_short (B, H, W) if return_short_exposure,
         strehl (B,), psd (B, N, N), plus every drawn parameter (see PSFModel),
         including sampling and fov as Python floats. The batch dict is itself a
         complete params dict: model.PSF(batch) reproduces batch["psf"].
 
     Args:
-        wfs, WFSParams, AtmosParams, LoopParams, DMParams, PSFParams, device, terms, psd_integral:
+        wfs, WFSParams, AtmosParams, LoopParams, DMParams, PSFParams, device, terms, psd_integral, camera:
             see PSFModel.
         return_short_exposure (bool): also return one short-exposure PSF per sample.
 
@@ -566,9 +580,9 @@ class PSFDataset(Dataset):
     """
 
     def __init__(self, wfs, WFSParams, AtmosParams, LoopParams, DMParams, PSFParams, device,
-                 terms=ALL_TERMS, return_short_exposure=False, psd_integral="grid"):
+                 terms=ALL_TERMS, return_short_exposure=False, psd_integral="grid", camera=None):
         self.model = PSFModel(wfs, WFSParams, AtmosParams, LoopParams, DMParams, PSFParams, device,
-                              terms=terms, psd_integral=psd_integral)
+                              terms=terms, psd_integral=psd_integral, camera=camera)
         self.device = device
         self.return_short_exposure = return_short_exposure
 
