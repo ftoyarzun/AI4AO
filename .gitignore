@@ -40,7 +40,6 @@ MANIFEST
 Data/*
 !Data/README.md
 Junk/
-Ideas/
 prototyping/
 .claude/
 presentations/
