@@ -27,8 +27,8 @@ class GDReconstructor:
     - ``"dm"``: DM commands ``c`` in the basis ``M2C`` (``(totalAct, nModes)``,
       ``None`` = zonal), ``OPD = dm.GetDMShape(c @ M2C.T)``;
     - ``"pixel"``: a free per-pixel OPD map;
-    - ``"dm+pixel"``: both; the per-pixel part learns ``residual_lr_factor``
-      times slower, so the DM part captures as much as it can.
+    - ``"dm+pixel"``: both; the per-pixel part learns more slowly (a smaller
+      default ``lr_pixel``), so the DM part captures as much as it can.
 
     A call returns DM coefficients ``(B, nModes)``, the DM's best fit to the
     whole fitted OPD, so the loop can be closed in every mode: the DM part
@@ -43,14 +43,17 @@ class GDReconstructor:
     starts from the DM part and refines it.
 
     ``mode_scale`` (required in the ``"dm"`` modes) is the typical amplitude of
-    each mode in turbulence, from ``mode_scale_from_dataset``. Adam runs on
-    ``u`` with ``c = mode_scale * u``: Adam moves every coordinate by about
-    ``lr`` per step, so without the scale, modes that are small in turbulence
+    each mode in turbulence, from ``mode_scale_from_dataset``; only the ratios
+    between modes are used. Adam runs on ``u`` with ``c = s * u``, where
+    ``s = mode_scale / max(mode_scale)``: Adam moves every coordinate by about
+    ``lr_dm`` per step, so without the scale, modes that are small in turbulence
     and poorly sensed are pushed as hard as the large low-order ones, which
-    traps the fit in local minima (e.g. on an unmodulated Pyramid). With
-    ``mode_scale`` in per-nm units, ``lr`` is roughly nm RMS per step. The
-    per-pixel map is kept in nm, so in ``"pixel"`` mode ``lr`` is nm per pixel
-    per step. The learning rate follows a cosine decay to 0 over ``n_iter``.
+    traps the fit in local minima (e.g. on an unmodulated Pyramid). The largest
+    mode is fitted in its own coefficient units (rad RMS for
+    ``dm.MakeZernikeM2C``), so ``u`` is O(1) for turbulence and ``lr_dm`` is a
+    coefficient step. The per-pixel map is fitted in microns, so ``lr_pixel``
+    is microns per pixel per step. Both follow a cosine decay to 0 over
+    ``n_iter``.
 
     ``loss(model_frames, frames)`` takes the noise-free model frames and the
     measured ones, both ``(B, H, W)``, and returns one value per frame, shape
@@ -87,9 +90,12 @@ class GDReconstructor:
     """
 
     OPD_MODES = ("dm", "pixel", "dm+pixel")
+    PIXEL_UNIT = 1e-6     # the per-pixel map is fitted in microns
+    PIXEL_LR = 0.03       # default lr_pixel in "pixel" mode, microns per step
+    DM_PIXEL_LR = 0.003   # default lr_pixel in "dm+pixel" mode: the DM part leads
 
     def __init__(self, wfs, dm, M2C=None, opd_mode="dm", mode_scale=None,
-                 n_iter=300, lr=30.0, residual_lr_factor=0.1, loss=None):
+                 n_iter=300, lr_dm=0.2, lr_pixel=None, loss=None):
         if opd_mode not in self.OPD_MODES:
             raise ValueError(f"opd_mode must be one of {self.OPD_MODES}, got {opd_mode!r}")
         self.wfs = wfs
@@ -104,13 +110,19 @@ class GDReconstructor:
             if mode_scale is None:
                 raise ValueError(f"opd_mode={opd_mode!r} needs mode_scale: "
                                  "use GDReconstructor.mode_scale_from_dataset(...)")
-            self.mode_scale = torch.as_tensor(mode_scale, dtype=torch.float32, device=device).reshape(1, -1)
+            mode_scale = torch.as_tensor(mode_scale, dtype=torch.float32, device=device).reshape(1, -1)
+            if not torch.all(mode_scale > 0):
+                raise ValueError("mode_scale must be positive")
+            # Relative scale: the largest mode keeps its own coefficient units
+            self.mode_scale = mode_scale / mode_scale.max()
             if self.mode_scale.shape[1] != self.M2C.shape[1]:
                 raise ValueError(f"mode_scale has {self.mode_scale.shape[1]} entries for "
                                  f"{self.M2C.shape[1]} modes")
         self.n_iter = n_iter
-        self.lr = lr
-        self.residual_lr_factor = residual_lr_factor
+        self.lr_dm = lr_dm
+        if lr_pixel is None:
+            lr_pixel = self.DM_PIXEL_LR if self.uses_dm else self.PIXEL_LR
+        self.lr_pixel = lr_pixel
         self.loss_fn = self.relative_squared_error if loss is None else loss
         self._projection = None
         self.opd = self.dm_opd = self.pixel_opd = self.loss = None
@@ -179,9 +191,9 @@ class GDReconstructor:
                 c = self._project_to_dm(init_opd)
                 u = c / self.mode_scale
                 if self.uses_pixel:
-                    p = (init_opd - self.dm.GetDMShape(c @ self.M2C.T)) * 1e9
+                    p = (init_opd - self.dm.GetDMShape(c @ self.M2C.T)) / self.PIXEL_UNIT
             else:
-                p = init_opd * 1e9
+                p = init_opd / self.PIXEL_UNIT
         return u, p
 
     def __call__(self, wfs_frames, residual_opd=None, init_opd=None):
@@ -192,7 +204,7 @@ class GDReconstructor:
         the batch) is the starting point of the fit, e.g. the previous frame's
         ``gd.opd`` or another sensor's estimate; default zero. In ``"dm"`` mode
         the fit starts at the DM's least-squares fit to it, in the other modes
-        exactly at it. Adam's first steps move every coordinate by about ``lr``
+        exactly at it. Adam's first steps move every coordinate by about its lr
         whatever the gradient, so even a start at the truth is kicked away (to a
         few % error) before it converges again; a warm start still ends about 10x
         closer than a cold one at any n_iter (basics twin, 10-300 iterations). An
@@ -208,15 +220,14 @@ class GDReconstructor:
         u, p = self._initial_state(init_opd, B, device)
         if u is not None:
             u.requires_grad_(True)
-            groups.append({"params": [u], "lr": self.lr})
+            groups.append({"params": [u], "lr": self.lr_dm})
         if p is not None:
-            p.requires_grad_(True)                                              # nm
-            factor = self.residual_lr_factor if self.uses_dm else 1.0
-            groups.append({"params": [p], "lr": self.lr * factor})
+            p.requires_grad_(True)                                              # microns
+            groups.append({"params": [p], "lr": self.lr_pixel})
 
         def opd_parts():
             dm_opd = self.dm.GetDMShape((self.mode_scale * u) @ self.M2C.T) if u is not None else None
-            pixel_opd = p * 1e-9 if p is not None else None
+            pixel_opd = p * self.PIXEL_UNIT if p is not None else None
             return dm_opd, pixel_opd
 
         use_noise = self.wfs.useNoise

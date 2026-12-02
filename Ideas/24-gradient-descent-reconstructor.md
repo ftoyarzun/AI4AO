@@ -101,7 +101,7 @@ New file `AI4AO/GDReconstructor.py`, exported from `AI4AO/__init__.py` as
 ```python
 class GDReconstructor:
     def __init__(self, wfs, dm, M2C=None, opd_mode="dm", mode_scale=None,
-                 n_iter=300, lr=30.0, residual_lr_factor=0.1):
+                 n_iter=300, lr_dm=0.2, lr_pixel=None, loss=None):
         ...
     def __call__(self, wfs_frames, residual_opd=None):   # (B, Npix, Npix) -> (B, nModes)
         ...
@@ -115,8 +115,13 @@ class GDReconstructor:
   The callable path is the one that fits, as for `linear_reconstructor()`. `residual_opd` is
   accepted for that signature and ignored (it would be cheating).
 - Names follow `TwinCalibrator`: `opd_mode` takes the values of `TwinCalibrator.STATIC_OPD_MODES`,
-  `M2C` plays the role of `static_M2C` (`None` = zonal), `residual_lr_factor` has the same
-  meaning.
+  `M2C` plays the role of `static_M2C` (`None` = zonal). (2026-12-02: `lr`/`residual_lr_factor`
+  became `lr_dm` and `lr_pixel`, in natural units. Only the ratios of `mode_scale` are used
+  (`mode_scale / max`), so the largest mode is fitted in its own coefficient units (rad RMS for
+  `MakeZernikeM2C`) and `lr_dm` is a coefficient step, default 0.2 (the old lr 30 was 0.145 on
+  the basics twin; 0.2-0.3 was best, 1.0 diverges unmodulated). The pixel map is in microns:
+  `lr_pixel` defaults to 0.03 in `"pixel"` mode and 0.003 in `"dm+pixel"`, the former 30 and 3 nm;
+  0.1 was clearly worse.)
 
 ### `__call__(wfs_frames)`
 
@@ -130,8 +135,8 @@ class GDReconstructor:
 4. Loss: `(((model − frames) ** 2).sum(dim=(-2, -1)) / (frames ** 2).sum(dim=(-2, -1))).sum()`.
    The per-frame losses are summed, so the B problems stay independent (Adam is per
    coordinate).
-5. Adam with two groups (`u` at `lr`, `p` at `lr` × `residual_lr_factor` in `"dm+pixel"`,
-   `lr` in `"pixel"`), `CosineAnnealingLR(n_iter)`, `n_iter` steps.
+5. Adam with two groups (`u` at `lr_dm`, `p` at `lr_pixel`), `CosineAnnealingLR(n_iter)`,
+   `n_iter` steps.
 6. Store, detached: `self.opd` (B, Nres, Nres) in meters, and its parts `self.dm_opd` and
    `self.pixel_opd` (None when absent).
 7. Return DM coefficients (B, nModes): `c` in `"dm"`/`"dm+pixel"` (the DM part, as
@@ -180,8 +185,8 @@ says why σ is recommended. In `"pixel"` mode σ is not used.
   local minima seen in `"dm"` mode before σ. A first prototype decides whether the pixel map
   needs a smoothness penalty or a small learning rate; only then is a regularization added,
   as an option.
-- **`"dm+pixel"`** depends on `residual_lr_factor` to keep the DM part from being absorbed by
-  the pixel map, as in `TwinCalibrator`; 0.1 is the starting value.
+- **`"dm+pixel"`** depends on `lr_pixel` being well below `lr_dm` to keep the DM part from being
+  absorbed by the pixel map, as in `TwinCalibrator`; 0.003 µm per step is the default.
 
 ## Tests (`tests/test_gd_reconstructor.py`)
 
