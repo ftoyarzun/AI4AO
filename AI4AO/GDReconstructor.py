@@ -9,7 +9,7 @@ class GDReconstructor:
     """
     Reconstructs the OPD behind each WFS frame by gradient descent through the
     frozen twin: starting from zero, Adam fits an OPD so that ``wfs(OPD)``
-    reproduces the frame (relative squared error, summed over the batch). No
+    reproduces the frame (minimizing ``loss``, summed over the batch). No
     training is needed; each call runs ``n_iter`` forward/backward passes, so
     it is an analysis tool and a nonlinear reference, not a real-time
     controller.
@@ -18,7 +18,8 @@ class GDReconstructor:
     ``modes = gd(wfs_frames, residual_opd=None)`` on raw WFS frames (no
     ``FramePreprocess``), like ``Trainer.linear_reconstructor()``. So it can be
     passed to ``Trainer(phaseReconstructor=gd).evaluate()`` or
-    ``evaluate_many({"GD": gd, ...})``. ``residual_opd`` is ignored.
+    ``evaluate_many({"GD": gd, ...})``. ``residual_opd`` is ignored. The fit
+    starts from zero OPD, or from ``gd(frames, init_opd=...)`` (meters).
 
     ``opd_mode`` sets how the OPD is represented, as for ``TwinCalibrator``'s
     static OPD:
@@ -51,6 +52,13 @@ class GDReconstructor:
     per-pixel map is kept in nm, so in ``"pixel"`` mode ``lr`` is nm per pixel
     per step. The learning rate follows a cosine decay to 0 over ``n_iter``.
 
+    ``loss(model_frames, frames)`` takes the noise-free model frames and the
+    measured ones, both ``(B, H, W)``, and returns one value per frame, shape
+    ``(B,)``. It must be differentiable in ``model_frames``. Default
+    ``relative_squared_error``. E.g. a flux-invariant loss for camera frames
+    in ADU: ``lambda m, d: GDReconstructor.relative_squared_error(m / m.sum((-2, -1),
+    keepdim=True), d / d.sum((-2, -1), keepdim=True))``.
+
     The WFS and DM must be in eval mode (frozen); gradients only reach the
     fitted OPD. The model frame is noise-free and uses the WFS's own pupil.
     No random numbers are drawn, as ``evaluate_many`` requires.
@@ -81,7 +89,7 @@ class GDReconstructor:
     OPD_MODES = ("dm", "pixel", "dm+pixel")
 
     def __init__(self, wfs, dm, M2C=None, opd_mode="dm", mode_scale=None,
-                 n_iter=300, lr=30.0, residual_lr_factor=0.1):
+                 n_iter=300, lr=30.0, residual_lr_factor=0.1, loss=None):
         if opd_mode not in self.OPD_MODES:
             raise ValueError(f"opd_mode must be one of {self.OPD_MODES}, got {opd_mode!r}")
         self.wfs = wfs
@@ -103,8 +111,21 @@ class GDReconstructor:
         self.n_iter = n_iter
         self.lr = lr
         self.residual_lr_factor = residual_lr_factor
+        self.loss_fn = self.relative_squared_error if loss is None else loss
         self._projection = None
         self.opd = self.dm_opd = self.pixel_opd = self.loss = None
+
+    @staticmethod
+    def relative_squared_error(model_frames, frames):
+        """Default loss: ``sum((model - frame)**2) / sum(frame**2)`` per frame, shape (B,)."""
+        return ((model_frames - frames) ** 2).sum(dim=(-2, -1)) / (frames ** 2).sum(dim=(-2, -1))
+
+    def _frame_loss(self, model_frames, frames):
+        per_frame = self.loss_fn(model_frames, frames)
+        if per_frame.shape != frames.shape[:1]:
+            raise ValueError(f"loss must return one value per frame, shape {tuple(frames.shape[:1])}, "
+                             f"got {tuple(per_frame.shape)}")
+        return per_frame
 
     @staticmethod
     @torch.no_grad()
@@ -140,20 +161,52 @@ class GDReconstructor:
         v = opd[:, pupil]
         return (v - v.mean(dim=-1, keepdim=True)) @ self._projection
 
-    def __call__(self, wfs_frames, residual_opd=None):
+    def _initial_state(self, init_opd, B, device):
+        """Starting (u, p) of the fit: zeros, or a representation of ``init_opd``
+        (meters, (B, Nres, Nres) or (Nres, Nres)). ``"pixel"`` starts exactly at
+        it; ``"dm"`` at the DM's least-squares fit to it; ``"dm+pixel"`` at that
+        fit plus the remainder in the per-pixel map, i.e. exactly at it."""
+        Nres = self.wfs.Nres
+        n_modes = self.M2C.shape[1]
+        if init_opd is None:
+            return (torch.zeros(B, n_modes, device=device) if self.uses_dm else None,
+                    torch.zeros(B, Nres, Nres, device=device) if self.uses_pixel else None)
+        init_opd = torch.as_tensor(init_opd, dtype=torch.float32, device=device).detach()
+        init_opd = init_opd.expand(B, Nres, Nres)
+        u = p = None
+        with torch.no_grad():
+            if self.uses_dm:
+                c = self._project_to_dm(init_opd)
+                u = c / self.mode_scale
+                if self.uses_pixel:
+                    p = (init_opd - self.dm.GetDMShape(c @ self.M2C.T)) * 1e9
+            else:
+                p = init_opd * 1e9
+        return u, p
+
+    def __call__(self, wfs_frames, residual_opd=None, init_opd=None):
+        """
+        Fit the OPD behind ``wfs_frames`` and return its DM coefficients
+        ``(B, nModes)``. ``residual_opd`` is ignored (``Trainer`` signature).
+        ``init_opd`` (meters, ``(B, Nres, Nres)`` or ``(Nres, Nres)`` shared by
+        the batch) is the starting point of the fit, e.g. the previous frame's
+        ``gd.opd`` or another sensor's estimate; default zero. In ``"dm"`` mode
+        the fit starts at the DM's least-squares fit to it, in the other modes
+        exactly at it.
+        """
         if self.wfs.training or self.dm.training:
             raise RuntimeError("GDReconstructor needs a frozen twin: call wfs.eval() and dm.eval()")
         frames = wfs_frames.detach()
         B = frames.shape[0]
-        Nres = self.wfs.Nres
         device = frames.device
 
-        groups, u, p = [], None, None
-        if self.uses_dm:
-            u = torch.zeros(B, self.M2C.shape[1], device=device, requires_grad=True)
+        groups = []
+        u, p = self._initial_state(init_opd, B, device)
+        if u is not None:
+            u.requires_grad_(True)
             groups.append({"params": [u], "lr": self.lr})
-        if self.uses_pixel:
-            p = torch.zeros(B, Nres, Nres, device=device, requires_grad=True)   # nm
+        if p is not None:
+            p.requires_grad_(True)                                              # nm
             factor = self.residual_lr_factor if self.uses_dm else 1.0
             groups.append({"params": [p], "lr": self.lr * factor})
 
@@ -162,7 +215,6 @@ class GDReconstructor:
             pixel_opd = p * 1e-9 if p is not None else None
             return dm_opd, pixel_opd
 
-        norm = (frames ** 2).sum(dim=(-2, -1))
         use_noise = self.wfs.useNoise
         self.wfs.useNoise = False
         try:
@@ -172,7 +224,7 @@ class GDReconstructor:
                 for _ in range(self.n_iter):
                     dm_opd, pixel_opd = opd_parts()
                     opd = sum(x for x in (dm_opd, pixel_opd) if x is not None)
-                    per_frame = ((self.wfs(opd) - frames) ** 2).sum(dim=(-2, -1)) / norm
+                    per_frame = self._frame_loss(self.wfs(opd), frames)
                     optimizer.zero_grad()
                     per_frame.sum().backward()
                     optimizer.step()
@@ -181,7 +233,7 @@ class GDReconstructor:
                 dm_opd, pixel_opd = opd_parts()
                 self.opd = sum(x for x in (dm_opd, pixel_opd) if x is not None)
                 self.dm_opd, self.pixel_opd = dm_opd, pixel_opd
-                self.loss = ((self.wfs(self.opd) - frames) ** 2).sum(dim=(-2, -1)) / norm
+                self.loss = self._frame_loss(self.wfs(self.opd), frames)
         finally:
             self.wfs.useNoise = use_noise
 

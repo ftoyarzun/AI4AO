@@ -272,3 +272,92 @@ def test_closes_the_loop_in_evaluate_many(tiny_wfs_params, tiny_atmos_params, ti
     assert report.nm_rms["gd"] == report.nm_rms["gd_again"]
     # the oracle is the floor
     assert report.nm_rms["oracle"][0] <= report.nm_rms["gd"][0] + 1e-6
+
+
+# ---------------------------------------------------------------------------
+# init_opd
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("opd_mode", ["dm", "pixel", "dm+pixel"])
+def test_init_opd_is_the_starting_point(twin, opd_mode):
+    # lr = 0: the fit stays where it starts, so gd.opd shows the starting point
+    wfs, dm, M2C, _ = twin
+    c = true_coefs(M2C)
+    frames, opd = frames_of(twin, c)
+    gd = make_gd(twin, opd_mode, n_iter=1, lr=0.0)
+    gd(frames, init_opd=opd)
+    # a DM shape is represented exactly in every mode (dm: through its projection)
+    assert float(pupil_rms_nm(gd.opd - opd, wfs.pupil).max()) < 1e-3
+    assert float(gd.loss.max()) < 1e-6
+    gd(frames)                                                   # default: zero
+    assert float(gd.opd.abs().max()) == 0.0
+
+
+def test_init_opd_pixel_modes_keep_what_the_dm_cannot_fit(twin):
+    wfs, dm, M2C, _ = twin
+    torch.manual_seed(0)
+    opd = 50e-9 * torch.randn(1, wfs.Nres, wfs.Nres, device=M2C.device)
+    frames = torch.zeros(1, *wfs(opd).shape[1:], device=M2C.device) + 1.0
+    gd = make_gd(twin, "dm+pixel", n_iter=1, lr=0.0)
+    gd(frames, init_opd=opd)
+    torch.testing.assert_close(gd.opd, opd, atol=1e-12, rtol=1e-5)
+    torch.testing.assert_close(gd.dm_opd + gd.pixel_opd, opd, atol=1e-12, rtol=1e-5)
+
+
+def test_init_opd_2d_is_shared_by_the_batch(twin):
+    wfs, dm, M2C, _ = twin
+    c = true_coefs(M2C)
+    frames, opd = frames_of(twin, c)
+    gd = make_gd(twin, "pixel", n_iter=1, lr=0.0)
+    gd(frames, init_opd=opd[0])
+    torch.testing.assert_close(gd.opd, opd[0].expand_as(opd))
+
+
+def test_init_opd_at_the_truth_converges_faster(twin):
+    wfs, dm, M2C, _ = twin
+    c = true_coefs(M2C)
+    frames, opd = frames_of(twin, c)
+    gd = make_gd(twin, "pixel", n_iter=10)
+    gd(frames)
+    cold = pupil_rms_nm(gd.opd - opd, wfs.pupil)
+    gd(frames, init_opd=opd + 2e-9 * torch.randn_like(opd))
+    warm = pupil_rms_nm(gd.opd - opd, wfs.pupil)
+    assert bool((warm < cold).all())
+
+
+# ---------------------------------------------------------------------------
+# loss
+# ---------------------------------------------------------------------------
+
+def _flux_invariant(m, d):
+    return GDReconstructor.relative_squared_error(m / m.sum((-2, -1), keepdim=True),
+                                                  d / d.sum((-2, -1), keepdim=True))
+
+
+def test_custom_loss_is_used(twin):
+    # Frames scaled by 1000: the default loss can't fit them, a flux-invariant one can.
+    wfs, dm, M2C, _ = twin
+    c = true_coefs(M2C)
+    frames, _ = frames_of(twin, c)
+    gd = make_gd(twin, "dm", loss=_flux_invariant)
+    coefs = gd(1000 * frames)
+    assert float((coefs - c).abs().max()) < 0.03
+    torch.testing.assert_close(gd.loss, _flux_invariant(wfs(gd.opd), 1000 * frames))
+
+
+def test_default_loss_is_relative_squared_error(twin):
+    wfs, dm, M2C, _ = twin
+    frames, _ = frames_of(twin, true_coefs(M2C))
+    gd = make_gd(twin, "dm", n_iter=5)
+    gd(frames)
+    with torch.no_grad():
+        expected = ((wfs(gd.opd) - frames) ** 2).sum((-2, -1)) / (frames ** 2).sum((-2, -1))
+    torch.testing.assert_close(gd.loss, expected)
+
+
+def test_loss_must_return_one_value_per_frame(twin):
+    wfs, dm, M2C, _ = twin
+    frames, _ = frames_of(twin, true_coefs(M2C))
+    gd = make_gd(twin, "dm", n_iter=2, loss=lambda m, d: ((m - d) ** 2).mean())
+    with pytest.raises(ValueError, match="one value per frame"):
+        gd(frames)

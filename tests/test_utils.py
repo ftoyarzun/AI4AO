@@ -11,6 +11,7 @@ from AI4AO.Utils import (
     MakePupil,
     DelayLine,
     seed_everything,
+    CenterPSF,
 )
 
 
@@ -393,6 +394,37 @@ def test_save_gif_too_many_colormaps_raises(tmp_path):
     from AI4AO.Utils import save_gif
     with pytest.raises(ValueError):
         save_gif(_gif_frames(2), tmp_path / "a.gif", colors=20, cmaps=["RdBu_r", "viridis", "magma", "gray"])
+
+
+def _gaussian(N, cy, cx, sigma=2.0):
+    y, x = torch.meshgrid(torch.arange(N, dtype=torch.float64), torch.arange(N, dtype=torch.float64), indexing="ij")
+    return torch.exp(-((y - cy) ** 2 + (x - cx) ** 2) / (2 * sigma ** 2))
+
+
+def test_center_psf_recenters_subpixel_shift():
+    N, size = 64, 21
+    psf = torch.stack([_gaussian(N, 20.3, 41.7), _gaussian(N, 35.6, 28.2)])
+    out = CenterPSF(psf, size)
+    assert out.shape == (2, size, size)
+    x = torch.arange(size, dtype=torch.float64) - size // 2
+    total = out.sum(dim=(-2, -1))
+    torch.testing.assert_close((out.sum(-1) * x).sum(-1) / total, torch.zeros(2, dtype=torch.float64), atol=1e-3, rtol=0)
+    torch.testing.assert_close((out.sum(-2) * x).sum(-1) / total, torch.zeros(2, dtype=torch.float64), atol=1e-3, rtol=0)
+    # same shape as a centered Gaussian, up to the smoothing of bilinear interpolation
+    expected = _gaussian(size, size // 2, size // 2)
+    torch.testing.assert_close(out / out.amax(dim=(-2, -1), keepdim=True), expected.expand(2, -1, -1), atol=5e-2, rtol=0)
+
+
+def test_center_psf_second_step_rejects_distant_source():
+    # A faint source far from the core biases the full-frame centroid; the
+    # second step (centroid of the crop) removes most of that bias.
+    N, size = 64, 15
+    psf = (_gaussian(N, 32.0, 32.0) + 0.05 * _gaussian(N, 32.0, 60.0))[None]
+    x = torch.arange(size, dtype=torch.float64) - size // 2
+    def dx(img):
+        return float((img.sum(-2) * x).sum() / img.sum())
+    assert abs(dx(CenterPSF(psf, size, steps=2)[0])) < 0.5 * abs(dx(CenterPSF(psf, size, steps=1)[0]))
+
 
 # ---------------------------------------------------------------------------
 # band_centre and a band-valued WFSParams["Wavelength"] (RepoReview 2026-12-01 PHY-13)

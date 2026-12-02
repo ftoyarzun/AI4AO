@@ -190,6 +190,50 @@ def CenterCrop(image, size):
     return image[..., y0 : y0 + size, x0 : x0 + size]
 
 
+def _centroid(images):
+    """Intensity centroid (dy, dx) of (B, H, W) images, in pixels from pixel (H // 2, W // 2)."""
+    H, W = images.shape[-2:]
+    y = torch.arange(H, device=images.device, dtype=images.dtype) - H // 2
+    x = torch.arange(W, device=images.device, dtype=images.dtype) - W // 2
+    total = images.sum(dim=(-2, -1))
+    return torch.stack([(images.sum(-1) * y).sum(-1) / total,
+                        (images.sum(-2) * x).sum(-1) / total], dim=-1)
+
+
+def _sample_window(images, center, size):
+    """`size` x `size` window of (B, H, W) images whose pixel size // 2 sits at
+    (H // 2, W // 2) + center (B, 2), bilinearly interpolated (zeros outside)."""
+    H, W = images.shape[-2:]
+    d = torch.arange(size, device=images.device, dtype=images.dtype) - size // 2
+    gy = 2 * (H // 2 + center[:, 0, None] + d) / (H - 1) - 1    # (B, size), grid_sample's [-1, 1]
+    gx = 2 * (W // 2 + center[:, 1, None] + d) / (W - 1) - 1
+    grid = torch.stack(torch.broadcast_tensors(gx[:, None, :], gy[:, :, None]), dim=-1)
+    return torch.nn.functional.grid_sample(images[:, None], grid, mode="bilinear",
+                                           padding_mode="zeros", align_corners=True)[:, 0]
+
+
+def CenterPSF(psf, size, steps=2):
+    """
+    Re-center (B, H, W) PSF images on their intensity centroid and crop them to
+    (B, size, size), with sub-pixel accuracy: the window is resampled from the
+    original image with ``grid_sample`` (bilinear) instead of integer indexing.
+    The centroid ends up at pixel size // 2 (the ``CenterCrop`` convention).
+
+    The centroid is refined iteratively, since on the full frame it is pulled by
+    things far from the core (background, other sources, edge artifacts): step 1
+    takes the centroid of the full image; each further step crops a window
+    around the current estimate and adds that window's centroid to it. The final
+    center is then applied to the original image. Differentiable w.r.t. ``psf``.
+    """
+    psf = torch.as_tensor(psf)
+    if not psf.is_floating_point():
+        psf = psf.float()
+    center = _centroid(psf)
+    for _ in range(steps - 1):
+        center = center + _centroid(_sample_window(psf, center, size))
+    return _sample_window(psf, center, size)
+
+
 def estimate_psf_sampling(psf):
     """
     Plate scale of a camera image, in pixels per lambda/D, from the cutoff
