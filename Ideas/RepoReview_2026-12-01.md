@@ -160,7 +160,7 @@
 | DOC-4 | ❌ open, OBVIOUS | `tests/test_smoke_training.py:1` names basics/04 |
 | DOC-7 | ❌ open, extended | see §4 |
 | HYG-1 | ❌ open | 82.23 MiB pack; 9 `.pth` blobs (101.7 MB); `.gitignore:58` `*.json`; superseded report tracked |
-| HYG-2 | ❌ **worse** | `Ideas/` ignored, cited by **45** tracked files (was 29) |
+| ~~HYG-2~~ | ✅ fixed (12-02) | ~~`Ideas/` ignored, cited by **45** tracked files (was 29)~~ `Ideas/` removed from `.gitignore` and tracked |
 | HYG-3 | ◐ partial | CRLF churn gone; no `.gitattributes`; 4 mixed-ending test files; `.git` still in Nextcloud |
 | HYG-4 | ❌ open | `build/`, egg-info, `Tutorials/__pycache__` (+ `Papyrus/__pycache__`), `Data/Junk` 41 MB, absolute path in `prototyping/RamaTwin.ipynb`, 9 local branches |
 | HYG-5 | ❌ open | 212/253 commits (84%) from one author under 4 identities; no `.mailmap` |
@@ -328,8 +328,8 @@ Effort: S < ½ day, M ≈ 1–3 days, L > 3 days. Order: severity, then category
 - It is unseeded, and its obstruction/modulation differ from the calibration (PHY-3).
 - **Fix:** put the paths under `DATA_DIR`, and decide whether the on-sky data is distributable.
 
-**HYG-2 (worse): `Ideas/` is gitignored but cited by 45 tracked files.** Hyg · S
-- **Fix:** track the cited design docs, or move them to `docs/`.
+~~**HYG-2 (worse): `Ideas/` is gitignored but cited by 45 tracked files.** Hyg · S~~ ✅ fixed 12-02
+- ~~**Fix:** track the cited design docs, or move them to `docs/`.~~ `Ideas/` is now tracked.
 
 **LIC-1 / LIC-2:** still open (§2).
 - AOtools-derived Zernike code without its licence.
@@ -583,7 +583,7 @@ Other recorded numbers:
 **Now (this week)**
 1. Decide PHY-15 and PHY-16 together (a `LoopConfig` from `LoopParams`) and DOC-5's wording. *Unblocks every re-baseline.*
 2. Apply the OBVIOUS list. REPRO-20, PHY-23, PHY-17 and DOC-9 matter most.
-3. Persist the calibration operating point (PHY-3, ARCH-2) and add `.gitattributes`/`.mailmap`; track `Ideas/` (HYG-2).
+3. Persist the calibration operating point (PHY-3, ARCH-2) and add `.gitattributes`/`.mailmap`; ~~track `Ideas/` (HYG-2)~~ ✅.
 
 **Next few weeks**
 4. Sensor-state robustness: buffers (ARCH-26), reconfiguring setters (ARCH-27), a load hook (GRAD-15), eager learnable parameters (ARCH-28), a `no_grad` reference (GRAD-13). Add round-trip, `.to()` and setter tests (TEST-9). *Unblocks multi-device runs, `torch.compile` and reliable checkpoints.*
