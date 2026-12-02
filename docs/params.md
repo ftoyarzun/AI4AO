@@ -106,7 +106,7 @@ constructor as `misreg=dict(...)` or fitted by
 
 | Key | Type / unit | Meaning |
 |---|---|---|
-| `Wavelength` | m | Science wavelength (default: the sensing wavelength) |
+| `Wavelength` | m, scalar or list | Science wavelength, or a band (a list of wavelengths). Default: the WFS's wavelength or band. For a band, `sampling` and `fov` are in λ_min/D and the PSF is the channel mean on the λ_min pixels, as the polychromatic camera returns it. |
 | `sampling` | float or `[min, max]` | PSF pixels per λ/D (default `WFSParams["sampling"]`). A range draws one value per batch. |
 | `fov` | λ/D, float or `[min, max]`, optional | Field of view (default: the full grid). A range draws one value per batch. |
 | `NCPA` | `[min, max]`, m | RMS of the random static aberration (default `[0, 0]`) |

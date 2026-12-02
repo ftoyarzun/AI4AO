@@ -248,6 +248,26 @@ Note the layout of a params dict: layer quantities (`fractional_r0`, `layer_heig
 `wind_speed`, `wind`) carry the batch on their **last** axis, everything else on the
 first.
 
+### A band of wavelengths
+
+`PSFParams["Wavelength"]` can be a band (a list of wavelengths). The residual PSD and the
+OPD covariance are achromatic, so they are computed once; each wavelength gets its own
+OTF, which is imaged onto the shortest wavelength's pixels. As for the polychromatic
+camera, `sampling` and `fov` are then in λ_min/D and the PSF is the channel mean, so with
+every term off it is exactly the camera's broadband PSF. `PSFFromOTF(otf, params,
+collapse=False)` keeps one PSF per wavelength. Each wavelength costs one more OTF and one
+scaled DFT per batch.
+
+```python
+broadband = PSFDataset(wfs, WFSParams, AtmosParams, LoopParams, DMParams,
+                       dict(PSFParams, Wavelength=[1.1e-6, 1.2e-6, 1.3e-6]), device)
+b = broadband[0]
+otf = broadband.model.OTF(b)                    # (16, 3, N, N): one OTF per wavelength
+channels = broadband.model.PSFFromOTF(otf, b, collapse=False)
+print(b["psf"].shape, channels.shape)           # the band PSF and its 3 channels
+print(b["strehl"][:3])                          # Strehl of the broadband PSF
+```
+
 ### Variable PSF sizes
 
 `sampling` and `fov` can also be `[min, max]` ranges. Each batch then draws one shared
