@@ -47,6 +47,6 @@ OPD are named `opd`/`*_opd`.
 ## Instrument configuration
 
 Each instrument has a folder under `Tutorials/<Instrument>/` with a params file that
-defines plain Python dicts (`WFSParams`, `AtmosParams`, `LoopParams`, `DMParams`,
-`TrainParams`). These are passed to the constructors above. There is no separate
+defines plain Python dicts (`WFSParams`, `PreprocessParams`, `AtmosParams`, `LoopParams`,
+`DMParams`, `TrainParams`; see {doc}`params`). These are passed to the constructors above. There is no separate
 YAML/JSON configuration layer.

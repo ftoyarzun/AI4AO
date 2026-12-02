@@ -10,7 +10,7 @@ from torch.utils.data import Dataset # type: ignore[import]
 import numpy as np
 import math
 
-from .Utils import MakePupil, band_centre
+from .Utils import MakePupil, band_centre, check_params_layout
 # The PSD and transfer-function helpers live in PSD.py (shared with PSFDataset);
 # they are re-exported here so existing `from AI4AO.PhaseDataset import ...` keep working.
 from .PSD import (  # noqa: F401
@@ -193,8 +193,9 @@ class PhaseDataset(Dataset):
 
         Parameters:
             WFSParams (dict): Telescope/sensor parameters (Nres, D, Wavelength, Nphotons, RON).
-            AtmosParams (dict): Turbulence parameters (r0, L0, Nphases, Layers, f_slope, Scintillation).
-            LoopParams (dict): AO loop parameters (loopFrequency, delayFrames, windSpeedVector,
+            AtmosParams (dict): Turbulence parameters (r0, L0, Nphases, Layers, f_slope,
+                Scintillation, windSpeedVector).
+            LoopParams (dict): AO loop parameters (loopFrequency, delayFrames,
                 levelOfCorrection, loopGain, loopLeak).
             DMParams (dict): DM parameters (Nactuator, which sets the correctable band).
             device (torch.device): Device to store tensors (CPU or GPU).
@@ -226,7 +227,8 @@ class PhaseDataset(Dataset):
         self.delayFrames = LoopParams['delayFrames']
         self.loopGainRange = LoopParams['loopGain']
         self.loopLeakRange = LoopParams['loopLeak']
-        self.windSpeedRange = LoopParams['windSpeedVector']
+        check_params_layout(LoopParams, "LoopParams")
+        self.windSpeedRange = AtmosParams['windSpeedVector']
 
         self.Nactuator = DMParams['Nactuator']
      

@@ -244,7 +244,7 @@ def test_runs_under_no_grad_and_leaves_twin_untouched(twin):
 
 @pytest.mark.slow
 def test_closes_the_loop_in_evaluate_many(tiny_wfs_params, tiny_atmos_params, tiny_loop_params,
-                                          tiny_dm_params, device):
+                                          tiny_dm_params, tiny_preprocess_params, device):
     from AI4AO.DeformableMirror import DeformableMirror
     from AI4AO.FramePreprocess import FramePreprocess
     from AI4AO.LossFunctions import LogResidualVarianceLoss
@@ -255,7 +255,7 @@ def test_closes_the_loop_in_evaluate_many(tiny_wfs_params, tiny_atmos_params, ti
     params = tiny_wfs_params()
     wfs = PyramidWFS(params, device).eval()
     dm = DeformableMirror(params, tiny_dm_params, device).eval()
-    fp = FramePreprocess(params, wfs, device)
+    fp = FramePreprocess(tiny_preprocess_params(), wfs, device)
     fp.ProcessReference(wfs.reference_intensity)
     dataset = PhaseDataset(params, tiny_atmos_params, tiny_loop_params, tiny_dm_params, device)
     M2C = dm.MakeZernikeM2C()

@@ -23,11 +23,6 @@ WFSParams = dict(
         "Wavelength": 1550e-9,
         "Nphotons": [4.5, 6],  # Log range of number of photons in measurement
         "RON": [1, 3],  # Read-out noise in photons per pixel per frame
-        "Substract_Reference": True,  # Substract or not the reference intensity frame
-        "Extract_pupils_pad": 2,
-        "Center_noise": 1,
-        "Pupil_size_noise": 0.02,  # fraction of nominal pupil size
-        "Bin_factor": 1,
         "MaskType": "DoubleZernike",
         "Use_MTF": False,
         "MTF_upscale": 10,
@@ -35,9 +30,22 @@ WFSParams = dict(
 )
 
 
+## Frame preprocessing parameters (FramePreprocess)
+PreprocessParams = dict(
+    {
+        "subtractReference": True,  # Subtract or not the reference intensity frame
+        "extractPad": 2,
+        "centerNoise": 1,
+        "pupilSizeNoise": 0.02,  # fraction of nominal pupil size
+        "binFactor": 1,
+    }
+)
+
+
 ## Atmosphere parameters
 AtmosParams = dict(
     {
+        "windSpeedVector": [1, 10],
         "r0": [0.05, 0.2],  # Fired parameter range (m)
         "L0": [20, 30.0000],  # Outter scale range (m)
         "Nphases": 16,  # Number of phases in the batch
@@ -53,7 +61,6 @@ LoopParams = dict(
     {
         "loopFrequency": 500,
         "delayFrames": 1,
-        "windSpeedVector": [1, 10],
         "levelOfCorrection": [0.0, 1.0],
         "loopGain": [0.2, 0.5],
         "loopLeak": [0.9,1.] 

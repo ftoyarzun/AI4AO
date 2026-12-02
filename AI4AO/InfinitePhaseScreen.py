@@ -44,7 +44,7 @@ import math
 import torch  # type: ignore[import]
 from torch.utils.data import Dataset  # type: ignore[import]
 
-from .Utils import MakePupil, band_centre
+from .Utils import MakePupil, band_centre, check_params_layout
 # Re-exported so `from AI4AO.InfinitePhaseScreen import ...` can replace
 # `from AI4AO.PhaseDataset import ...` without other changes.
 from .PhaseDataset import Zernike  # noqa: F401
@@ -171,7 +171,8 @@ class InfinitePhaseScreen(Dataset):
         self.delayFrames = LoopParams['delayFrames']
         self.loopGainRange = LoopParams['loopGain']
         self.loopLeakRange = LoopParams['loopLeak']
-        self.windSpeedRange = LoopParams['windSpeedVector']
+        check_params_layout(LoopParams, "LoopParams")
+        self.windSpeedRange = AtmosParams['windSpeedVector']
 
         self.Nactuator = DMParams['Nactuator']
 

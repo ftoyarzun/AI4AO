@@ -16,7 +16,7 @@ import numpy as np
 
 from torch.fft import fft2, fftshift, ifft2, ifftshift # type: ignore[import]
 
-from .Utils import MakePupil, set_frozen, CenterCrop
+from .Utils import MakePupil, set_frozen, CenterCrop, check_params_layout
 from .paths import ensure_parent
 
 
@@ -231,7 +231,14 @@ class WFS(nn.Module):
             pixels), ``sampling`` (zero-padding factor: frames are
             ``Nres * sampling`` pixels across), ``D`` (m), ``Wavelength`` (m),
             ``useNoise``, ``centralObstruction``, and optionally ``pupilShiftX``,
-            ``pupilShiftY`` and ``pupilUpscale``.
+            ``pupilShiftY``, ``pupilUpscale`` and ``detectorBinning``.
+            ``detectorBinning`` (integer b, default 1) sums b x b blocks of
+            the propagated frame into one detector pixel, before the noise:
+            the detector frame is ``Npix / b`` (``Ndet``) pixels across and
+            the pupils ``Nres / b``. Propagating on a finer grid than the
+            detector samples the phase more finely and lets the detector
+            pixels alias the signal, as on a real sensor. Frame
+            preprocessing has its own ``PreprocessParams`` (Ideas/27).
         device : str or torch.device
             Where the tensors live.
         keep_fields : bool
@@ -254,9 +261,17 @@ class WFS(nn.Module):
         self.wavelength = ParamsDict["Wavelength"]
         self.Nres = ParamsDict["Nres"]
         self.sampling = ParamsDict["sampling"]
-        self.Npix = int(self.Nres * self.sampling)
+        self.Npix = int(self.Nres * self.sampling)  # propagation grid
+        check_params_layout(ParamsDict, "WFSParams")
+        self.detector_binning = ParamsDict.get("detectorBinning", 1)
+        if int(self.detector_binning) != self.detector_binning or self.detector_binning < 1:
+            raise ValueError(f"detectorBinning must be a positive integer, got {self.detector_binning}")
+        self.detector_binning = int(self.detector_binning)
+        if self.Npix % self.detector_binning:
+            raise ValueError(f"detectorBinning {self.detector_binning} must divide the frame size "
+                             f"Nres * sampling = {self.Npix}")
         # Size of the FramePreprocess crop around each of pupil_centers; None
-        # keeps FramePreprocess's Nres + Extract_pupils_pad (pupil-plane sensors).
+        # keeps FramePreprocess's pupil + extractPad crop (pupil-plane sensors).
         self.crop_size = None
         self.D = ParamsDict["D"]
         self.useNoise = ParamsDict["useNoise"]
@@ -290,6 +305,38 @@ class WFS(nn.Module):
         # The base defaults; subclasses call their own ConfigureOptics once the
         # settings it depends on exist.
         WFS.ConfigureOptics(self)
+
+    @property
+    def Ndet(self):
+        """Detector frame size in pixels: Npix / detectorBinning."""
+        return self.Npix // self.detector_binning
+
+    @property
+    def pupil_centers(self):
+        """(row, col) of each pupil image on the detector, one row per pupil.
+
+        Sensors set it on the propagation grid; with detectorBinning b > 1 it is
+        returned divided by b (float). A pupil of N propagation pixels starting
+        at c - N/2 starts at (c - N/2) / b on the detector and spans N / b
+        pixels, so its centre maps to c / b."""
+        centers = self._pupil_centers
+        if centers is None or self.detector_binning == 1:
+            return centers
+        return np.asarray(centers, dtype=np.float32) / self.detector_binning
+
+    @pupil_centers.setter
+    def pupil_centers(self, value):
+        self._pupil_centers = value
+
+    def BinDetector(self, frame):
+        """Sum b x b blocks of the last two axes (b = detectorBinning): the charge
+        of b x b propagation pixels collected by one detector pixel. Identity for
+        b = 1. Exactly linear, so gradients flow through it."""
+        b = self.detector_binning
+        if b == 1:
+            return frame
+        H, W = frame.shape[-2:]
+        return frame.unflatten(-1, (W // b, b)).unflatten(-3, (H // b, b)).sum(dim=(-3, -1))
 
     def ConfigureOptics(self):
         """Declare the optical train: the stop plane (``self.stop``), each hop's
@@ -541,9 +588,10 @@ class WFS(nn.Module):
                 frame = image.sum(dim=(1, -3))  # collapse mask/modulation channel and wavelength
             else:
                 frame = image.sum(dim=(-3)) # Collapse only mask and maintain color info
+            frame = self.BinDetector(frame)
             self.frame_no_noise = frame / frame.sum(dim=(-2, -1), keepdim=True)
         else:
-            frame = image.sum(dim=-3)
+            frame = self.BinDetector(image.sum(dim=-3))
             self.frame_no_noise = frame.mean(dim=1) if collapse_wvl else frame
 
         # Per-wavelength frames (collapse_wvl=False) are a noiseless diagnostic view:
@@ -1095,7 +1143,7 @@ class WFS(nn.Module):
 
             iMat_parts.append(signal)
 
-        self.iMat = torch.cat(iMat_parts, dim=0).squeeze()  # shape: (Nmodes, Npix^2)
+        self.iMat = torch.cat(iMat_parts, dim=0).squeeze()  # shape: (Nmodes, Ndet^2)
         self.useNoise = tempUseNoise
 
     def GetReconstructedOPD(self, intensity):

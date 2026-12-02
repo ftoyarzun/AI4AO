@@ -26,7 +26,7 @@ device = "cpu"
 p = Config.fromfile("Tutorials/basics/wfs_params_exp.py")
 dataset = PhaseDataset(p.WFSParams, p.AtmosParams, p.LoopParams, p.DMParams, device)
 wfs = PyramidWFS(p.WFSParams, device).eval()
-preprocess = FramePreprocess(p.WFSParams, wfs, device)
+preprocess = FramePreprocess(p.PreprocessParams, wfs, device)
 preprocess.ProcessReference(wfs.reference_intensity)
 
 with torch.no_grad():

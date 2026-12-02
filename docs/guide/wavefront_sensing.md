@@ -134,24 +134,47 @@ never get noise, whatever `useNoise` says.
 
 {class}`~AI4AO.FramePreprocess.FramePreprocess` crops each pupil image out of the detector
 frame, optionally bins it, subtracts the reference and normalizes it. The output is the
-input of a reconstructor network: one channel per pupil image (4 for a pyramid).
+input of a reconstructor network: one channel per pupil image (4 for a pyramid). Its
+settings are the separate `PreprocessParams` dict (see {doc}`../params`); the pupil size
+and positions come from the WFS.
 
 ```python
-preprocess = FramePreprocess(WFSParams, wfs, device)
+preprocess = FramePreprocess(p.PreprocessParams, wfs, device)
 preprocess.ProcessReference(wfs.reference_intensity)   # call again if the reference changes
 
 with torch.no_grad():
     frame = wfs(batch["opd"])
     x = preprocess.ProcessFrame(frame)                          # with pupil-position/size jitter
     x_clean = preprocess.ProcessFrame(frame, add_pupil_noise=False)
-print(x.shape)    # (16, 4, 46, 46): Nres + Extract_pupils_pad pixels per side
+print(x.shape)    # (16, 4, 46, 46): Nres + extractPad pixels per side
 
 imshow(x_clean[0])     # the four pupil images the network sees
 plt.show()
 ```
 
-The jitter (`Center_noise`, `Pupil_size_noise`) is a training-time augmentation that
+The jitter (`centerNoise`, `pupilSizeNoise`) is a training-time augmentation that
 makes the network robust to small pupil misregistrations. Disable it for evaluation.
+
+## A detector coarser than the propagation grid
+
+A real detector integrates the light over each of its pixels. `WFSParams["detectorBinning"]`
+(an integer b, default 1) propagates on the `Nres * sampling` grid and then sums b × b
+pixels into one detector pixel, before the photon and read noise: the frame is
+`Nres * sampling / b` pixels across and the pupils `Nres / b`. Propagating at, say, twice
+the bench resolution samples the phase more finely, and the detector pixels then alias
+the signal as they do on the bench. The reference, the interaction matrix and
+`wfs.pupil_centers` are all in detector pixels, so `FramePreprocess` and the linear
+reconstructor work unchanged. It costs b² times the memory of the detector-sized
+propagation.
+
+```python
+fine = PyramidWFS(dict(WFSParams, Nres=80, detectorBinning=2), device).eval()
+fine.useNoise = False
+with torch.no_grad():
+    frame = fine(torch.zeros(1, 80, 80))
+print(frame.shape, fine.Ndet)    # torch.Size([1, 120, 120]) 120: the same detector as wfs
+print(FramePreprocess(p.PreprocessParams, fine, device).Nout)   # 46: 40 px pupils + 6
+```
 
 ## The classical linear reconstructor
 

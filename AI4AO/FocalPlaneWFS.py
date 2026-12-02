@@ -149,6 +149,9 @@ class FocalPlaneWFS(WFS):
             raise ValueError(f"focal_outside must be 'pass' or 'block', not {focal_outside!r}.")
         if fov is not None and fov_pix is not None:
             raise ValueError("FocalPlaneWFS: give either fov (lambda/D) or fov_pix (pixels), not both.")
+        if ParamsDict.get("detectorBinning", 1) != 1:
+            raise ValueError("FocalPlaneWFS samples its detector pixels directly (sampling, fov): "
+                             "detectorBinning must be 1")
         super().__init__(ParamsDict, device, keep_fields=keep_fields)
         self.propagation = propagation
         self.learnable_masks = learnable_masks

@@ -57,8 +57,8 @@ work should start.
 ## Instrument "twin" configuration
 
 Each instrument (Ekarus, Oziriis, Papyrus, Rama, ...) has a params file under
-`Tutorials/` defining five plain Python dicts — `WFSParams`, `AtmosParams`,
-`LoopParams`, `DMParams`, `TrainParams`, used by the
+`Tutorials/` defining six plain Python dicts — `WFSParams`, `PreprocessParams`,
+`AtmosParams`, `LoopParams`, `DMParams`, `TrainParams`, used by the
 pipeline constructors.
 
 Bench interaction matrices and the calibrated/trained artifacts the notebooks

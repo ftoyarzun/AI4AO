@@ -28,6 +28,7 @@ WFSParams = dict(
 ## Atmosphere parameters
 AtmosParams = dict(
     {
+        "windSpeedVector": [1, 10],
         "r0": [0.05, 0.2],  # Fired parameter range (m)
         "L0": [20, 30.0000],  # Outter scale range (m)
         "Nphases": 16,  # Number of phases in the batch
@@ -43,7 +44,6 @@ LoopParams = dict(
     {
         "loopFrequency": 500,
         "delayFrames": 1,
-        "windSpeedVector": [1, 10],
         "levelOfCorrection": [0.0, 1.0],
         "loopGain": [0.2, 0.5],
         "loopLeak": [0.9,1.] 

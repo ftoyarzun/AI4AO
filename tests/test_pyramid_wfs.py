@@ -374,3 +374,78 @@ def test_calibration_saved_without_config_keeps_current_modulation(tiny_wfs_para
     fresh = PyramidWFS(tiny_wfs_params(modulation=1.0), device)
     fresh.LoadCalibration(str(path))
     assert fresh.modulation == 1.0
+
+
+# ---------------------------------------------------------------------------
+# Detector binning (Ideas/27)
+# ---------------------------------------------------------------------------
+
+def _binned_pair(tiny_wfs_params, device, b=2, modulation=0.0):
+    """The same Pyramid propagated on its grid, without and with b x b detector binning."""
+    params = tiny_wfs_params(modulation=modulation)
+    plain = PyramidWFS(params, device).eval()
+    binned = PyramidWFS(dict(params, detectorBinning=b), device).eval()
+    plain.useNoise = binned.useNoise = False
+    return plain, binned
+
+
+@pytest.mark.parametrize("modulation", [0.0, 3.0])
+def test_binned_frame_is_the_block_sum_of_the_propagated_frame(tiny_wfs_params, device, modulation):
+    plain, binned = _binned_pair(tiny_wfs_params, device, modulation=modulation)
+    opd = 1e-7 * torch.randn(2, plain.Nres, plain.Nres, device=device)
+    with torch.no_grad():
+        full, det = plain(opd), binned(opd)
+    assert binned.Ndet == plain.Npix // 2 and det.shape == (2, binned.Ndet, binned.Ndet)
+    block_sum = full.reshape(2, binned.Ndet, 2, binned.Ndet, 2).sum(dim=(2, 4))
+    torch.testing.assert_close(det, block_sum, rtol=1e-5, atol=1e-8)
+    torch.testing.assert_close(det.sum(dim=(-2, -1)), torch.ones(2, device=device))
+
+
+def test_binning_puts_reference_imat_and_pupil_centers_on_the_detector(tiny_wfs_params, device):
+    plain, binned = _binned_pair(tiny_wfs_params, device, b=3)
+    assert binned.reference_intensity.shape[-2:] == (binned.Ndet, binned.Ndet)
+    np.testing.assert_allclose(binned.pupil_centers, plain.pupil_centers / 3)
+    modes = torch.zeros(3, plain.Nres, plain.Nres, device=device)
+    modes[:, plain.pupil.bool()] = 1e-8 * torch.randn(3, int(plain.pupil.sum()), device=device)
+    with torch.no_grad():
+        binned.BuildInteractionMatrix(modes)
+    assert binned.iMat.reshape(3, -1).shape == (3, binned.Ndet ** 2)
+
+
+def test_finer_propagation_keeps_the_detector_geometry(tiny_wfs_params, device):
+    """Twice the pupil sampling, binned by 2, gives the same detector and pupil layout."""
+    coarse = PyramidWFS(tiny_wfs_params(), device)
+    fine = PyramidWFS(dict(tiny_wfs_params(), Nres=24, detectorBinning=2), device)
+    assert fine.Ndet == coarse.Npix
+    np.testing.assert_allclose(fine.pupil_centers, coarse.pupil_centers)
+
+
+def test_noise_is_added_on_the_binned_frame(tiny_wfs_params, device):
+    _, binned = _binned_pair(tiny_wfs_params, device)
+    binned.useNoise = True
+    binned.SetPhotonsAndRON(torch.full((2, 1, 1), 1e4, device=device), torch.full((2, 1, 1), 2.0, device=device))
+    with torch.no_grad():
+        frame = binned(torch.zeros(2, binned.Nres, binned.Nres, device=device))
+    assert frame.shape == binned.frame_no_noise.shape == (2, binned.Ndet, binned.Ndet)
+    assert not torch.equal(frame, binned.frame_no_noise)
+
+
+def test_gradients_flow_through_detector_binning(tiny_wfs_params, device):
+    _, binned = _binned_pair(tiny_wfs_params, device)
+    binned.train()
+    binned.useNoise = False
+    opd = (1e-7 * torch.randn(1, binned.Nres, binned.Nres, device=device)).requires_grad_()
+    binned(opd).pow(2).sum().backward()
+    assert opd.grad is not None and torch.isfinite(opd.grad).all() and opd.grad.abs().sum() > 0
+    assert binned.mainSlope.grad is not None
+
+
+@pytest.mark.parametrize("b", [0, 1.5, 5])
+def test_detector_binning_must_be_a_divisor_of_the_frame(tiny_wfs_params, device, b):
+    with pytest.raises(ValueError, match="detectorBinning"):
+        PyramidWFS(dict(tiny_wfs_params(), detectorBinning=b), device)   # Npix = 36
+
+
+def test_old_wfs_params_layout_raises(tiny_wfs_params, device):
+    with pytest.raises(ValueError, match=r"'Bin_factor' -> PreprocessParams\[\"binFactor\"\]"):
+        PyramidWFS(dict(tiny_wfs_params(), Bin_factor=1, Center_noise=2), device)

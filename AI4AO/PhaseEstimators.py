@@ -73,7 +73,7 @@ class Papyrus1stStage(nn.Module):
         super().__init__()
 
         Nmodes = wfsParams["Nmodes"]
-        self.binning = wfsParams["Bin_factor"]
+        self.binning = wfsParams.get("binFactor", 1)  # PreprocessParams key (Ideas/27)
         self.bin_step = nn.AvgPool2d(self.binning)
 
         self.encoder = nn.Sequential(
@@ -190,7 +190,7 @@ class Papyrus2ndStage(nn.Module):
         super().__init__()
 
         Nmodes = wfsParams["Nmodes"]
-        self.binning = wfsParams["Bin_factor"]
+        self.binning = wfsParams.get("binFactor", 1)  # PreprocessParams key (Ideas/27)
         self.bin_step = nn.AvgPool2d(self.binning)
 
         self.encoder = nn.Sequential(

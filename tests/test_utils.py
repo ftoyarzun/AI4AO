@@ -426,3 +426,23 @@ def test_dm_and_datasets_accept_a_wavelength_band(tiny_wfs_params, tiny_atmos_pa
         ds = cls(band, tiny_atmos_params, tiny_loop_params, tiny_dm_params, device)
         assert ds.wavelength == pytest.approx(700e-9, rel=1e-12)
         assert torch.isfinite(ds[0]["opd"]).all()
+
+
+def test_check_params_layout_names_the_new_place_of_each_key():
+    from AI4AO.Utils import check_params_layout
+    check_params_layout({"Nres": 40, "detectorBinning": 2}, "WFSParams")
+    check_params_layout({"loopFrequency": 500}, "LoopParams")
+    with pytest.raises(ValueError, match=r"'Substract_Reference' -> PreprocessParams\[\"subtractReference\"\]"):
+        check_params_layout({"Substract_Reference": True}, "WFSParams")
+    with pytest.raises(ValueError, match=r"'Extract_pupils' -> nowhere"):
+        check_params_layout({"Extract_pupils": True}, "WFSParams")
+
+
+def test_datasets_refuse_the_wind_in_loop_params(tiny_wfs_params, tiny_atmos_params, tiny_loop_params,
+                                                 tiny_dm_params, device):
+    from AI4AO.InfinitePhaseScreen import InfinitePhaseScreen
+    from AI4AO.PhaseDataset import PhaseDataset
+    loop = dict(tiny_loop_params, windSpeedVector=[1, 10])
+    for cls in (PhaseDataset, InfinitePhaseScreen):
+        with pytest.raises(ValueError, match=r"AtmosParams\[\"windSpeedVector\"\]"):
+            cls(tiny_wfs_params(), tiny_atmos_params, loop, tiny_dm_params, device)

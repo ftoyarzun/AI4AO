@@ -30,7 +30,7 @@ Research-style notebooks on fictional demo instruments (no bench data needed), g
 
 ## Params-file convention
 
-Each params file (`wfs_params_exp.py`, `<Instrument>_params.py`) defines five plain Python dicts — `WFSParams`, `AtmosParams`, `LoopParams`, `DMParams`, `TrainParams` — consumed positionally by the pipeline constructors (`PhaseDataset`, `WFS`/`PyramidWFS`/`ZernikeWFS`, `DeformableMirror`, `Trainer`, ...). This is the only configuration mechanism in AI4AO; there is no YAML/JSON config layer.
+Each params file (`wfs_params_exp.py`, `<Instrument>_params.py`) defines six plain Python dicts — `WFSParams`, `PreprocessParams`, `AtmosParams`, `LoopParams`, `DMParams`, `TrainParams` — consumed positionally by the pipeline constructors (`PhaseDataset`, `WFS`/`PyramidWFS`/`ZernikeWFS`, `DeformableMirror`, `Trainer`, ...). This is the only configuration mechanism in AI4AO; there is no YAML/JSON config layer.
 
 ## Recommended run order for a new user
 

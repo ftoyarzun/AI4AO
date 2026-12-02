@@ -237,9 +237,11 @@ class CenterOfGravityLoss(AOLoss):
 
     def __init__(self, wfs, device=None):
         super().__init__()
+        # Detector-pixel centres (the mean of each binned block), in propagation pixels
         half = wfs.Npix / 2
-        self.x_norm = (wfs.x_mask / half).clone()
-        self.y_norm = (wfs.y_mask / half).clone()
+        area = wfs.detector_binning ** 2
+        self.x_norm = (wfs.BinDetector(wfs.x_mask) / area / half).clone()
+        self.y_norm = (wfs.BinDetector(wfs.y_mask) / area / half).clone()
 
     def compute(self, Ze, z_estimated, pupil, residual_opd, corrected_residual_opd, wfs_frames):
         """

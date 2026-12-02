@@ -26,12 +26,11 @@ FIT_PARAMS = ("r0", "L0", "fractional_r0", "wind", "loop_gain", "loop_leak",
 def make_params(Nres=16, sampling=3.0, D=1.5, obstruction=0.2, r0=(0.08, 0.2), L0=(10.0, 30.0),
                 correction=(0.8, 1.0), layers=(2, 4), wfs_wavelength=635e-9, Nphases=4, psf=None):
     W = {"Nres": Nres, "sampling": sampling, "D": D, "centralObstruction": obstruction,
-         "useNoise": False, "Wavelength": wfs_wavelength, "Nphotons": [3.0, 5.0], "RON": [0.5, 3.0],
-         "Bin_factor": 1}
+         "useNoise": False, "Wavelength": wfs_wavelength, "Nphotons": [3.0, 5.0], "RON": [0.5, 3.0]}
     A = {"L0": list(L0), "r0": list(r0), "Nphases": Nphases, "Layers": list(layers),
-         "f_slope": 11.0 / 6.0, "Scintillation": False}
+         "f_slope": 11.0 / 6.0, "Scintillation": False, "windSpeedVector": [1.0, 10.0]}
     L = {"levelOfCorrection": list(correction), "loopFrequency": 500.0, "delayFrames": 1,
-         "loopGain": [0.2, 0.5], "loopLeak": [0.9, 1.0], "windSpeedVector": [1.0, 10.0]}
+         "loopGain": [0.2, 0.5], "loopLeak": [0.9, 1.0]}
     Dm = {"Nactuator": 9}
     P = {"Wavelength": 1600e-9, "NCPA": [20e-9, 60e-9], "Jitter": [2.0, 10.0],
          "NoisePhotonFactor": 0.25, "NoiseRONFactor": 1.0}

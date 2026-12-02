@@ -26,11 +26,11 @@ class _TinyReconstructor(nn.Module):
 pytestmark = pytest.mark.slow
 
 
-def test_trainer_train_and_evaluate_end_to_end(pyramid_wfs, deformable_mirror, phase_dataset, tiny_wfs_params, device):
+def test_trainer_train_and_evaluate_end_to_end(pyramid_wfs, deformable_mirror, phase_dataset, tiny_preprocess_params, device):
     pyramid_wfs.eval()
     deformable_mirror.eval()
 
-    frame_preprocessor = FramePreprocess(tiny_wfs_params(), pyramid_wfs, device)
+    frame_preprocessor = FramePreprocess(tiny_preprocess_params(), pyramid_wfs, device)
     pyramid_wfs.BuildReferenceIntensity()
     frame_preprocessor.ProcessReference(pyramid_wfs.reference_intensity)
 
@@ -77,7 +77,8 @@ def test_trainer_train_and_evaluate_end_to_end(pyramid_wfs, deformable_mirror, p
     assert torch.isfinite(result.residual_opd).all()
 
 
-def test_trainer_with_a_focal_plane_sensor(deformable_mirror, phase_dataset, tiny_wfs_params, device):
+def test_trainer_with_a_focal_plane_sensor(deformable_mirror, phase_dataset, tiny_wfs_params, tiny_preprocess_params,
+                                           device):
     """Any backbone sensor can be the Trainer's WFS: a phase-diversity
     FocalPlaneWFS (two channels with opposite defocus, tilted apart), its frame
     cropped whole by FramePreprocess (crop_size), with the dataset's photons and RON."""
@@ -93,7 +94,7 @@ def test_trainer_with_a_focal_plane_sensor(deformable_mirror, phase_dataset, tin
     sensor.eval()
     deformable_mirror.eval()
 
-    frame_preprocessor = FramePreprocess(tiny_wfs_params(), sensor, device)
+    frame_preprocessor = FramePreprocess(tiny_preprocess_params(), sensor, device)
     frame_preprocessor.ProcessReference(sensor.reference_intensity)
     assert frame_preprocessor.Nout == sensor.fov_pix
 

@@ -23,7 +23,7 @@ import torch  # type: ignore[import]
 from torch.utils.data import Dataset  # type: ignore[import]
 
 from .FocalPlaneWFS import FocalPlaneWFS
-from .Utils import CenterCrop
+from .Utils import CenterCrop, check_params_layout
 
 from .PSD import (
     REFERENCE_WAVELENGTH,
@@ -191,8 +191,9 @@ class PSFModel:
         wl_wfs = wfs.wavelength
         self.sensing_wavelength = float((wl_wfs.min() + wl_wfs.max()) / 2)
 
-        # WFS measurement pitch in the pupil and number of illuminated pixels
-        bin_factor = WFSParams.get("Bin_factor", 1)
+        # WFS measurement pitch in the pupil and number of illuminated pixels: one
+        # detector pixel spans detectorBinning propagation pixels
+        bin_factor = wfs.detector_binning
         self.wfs_pitch = self.D * bin_factor / self.Nres
         self.n_valid_pixels = float(wfs.pupil.sum()) / bin_factor**2
 
@@ -598,7 +599,8 @@ class PSFDataset(Dataset):
         self.levelOfCorrectionRange = LoopParams["levelOfCorrection"]
         self.loopGainRange = LoopParams["loopGain"]
         self.loopLeakRange = LoopParams["loopLeak"]
-        self.windSpeedRange = LoopParams["windSpeedVector"]
+        check_params_layout(LoopParams, "LoopParams")
+        self.windSpeedRange = AtmosParams["windSpeedVector"]
         self.height_exp_dist_lambda = 0.0003  # same as PhaseDataset
 
         self.ncpaRange = PSFParams.get("NCPA", [0.0, 0.0])

@@ -96,9 +96,9 @@ def test_gradient_flows_through_deformable_mirror_to_coefs_and_misreg(deformable
 
 
 def test_gradient_flows_end_to_end_opd_to_reconstructor_loss(
-    pyramid_wfs, deformable_mirror, tiny_wfs_params, device
+    pyramid_wfs, deformable_mirror, tiny_preprocess_params, device
 ):
-    frame_preprocessor = FramePreprocess(tiny_wfs_params(), pyramid_wfs, device)
+    frame_preprocessor = FramePreprocess(tiny_preprocess_params(), pyramid_wfs, device)
     pyramid_wfs.BuildReferenceIntensity()
     frame_preprocessor.ProcessReference(pyramid_wfs.reference_intensity)
 

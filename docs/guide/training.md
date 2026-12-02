@@ -34,7 +34,7 @@ dataset.generateClosedLoop = True        # train on closed-loop residuals
 
 wfs = PyramidWFS(WFSParams, device).eval()
 dm = DeformableMirror(WFSParams, DMParams, device).eval()
-preprocess = FramePreprocess(WFSParams, wfs, device)
+preprocess = FramePreprocess(p.PreprocessParams, wfs, device)
 preprocess.ProcessReference(wfs.reference_intensity)
 M2C = dm.MakeZernikeM2C()
 ```

@@ -336,7 +336,7 @@ class Trainer:
     >>> dm = DeformableMirror(p.WFSParams, p.DMParams, "cpu").eval()
     Total number of actuators: 101
     ...
-    >>> preprocess = FramePreprocess(p.WFSParams, wfs, "cpu")
+    >>> preprocess = FramePreprocess(p.PreprocessParams, wfs, "cpu")
     >>> preprocess.ProcessReference(wfs.reference_intensity)
     >>> M2C = dm.MakeZernikeM2C()
     >>> trainer = Trainer(wfs, preprocess, dm, M2C, dataset=dataset,

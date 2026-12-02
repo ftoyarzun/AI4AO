@@ -299,7 +299,7 @@ class DeformableMirror(nn.Module):
 
                             wfs.BuildInteractionMatrix(modes, single_pass = True)
 
-                            digital_image = wfs.iMat.view(-1, wfs.Npix, wfs.Npix)
+                            digital_image = wfs.iMat.view(-1, wfs.Ndet, wfs.Ndet)
             
                             l = loss(target, digital_image)
 

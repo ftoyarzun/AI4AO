@@ -1,22 +1,28 @@
 import torch # type: ignore[import]
-import torch.nn as nn # type: ignore[import]
 import torch.nn.functional as F # type: ignore[import]
+
+from .Utils import check_params_layout
 
 
 class FramePreprocess:
     """
     Turns raw WFS detector frames into the input of a reconstructor network.
 
+    Its settings are the instrument's ``PreprocessParams`` dict (Ideas/27):
+    ``subtractReference``, ``extractPad``, ``centerNoise``, ``pupilSizeNoise``
+    and ``binFactor``. The pupil size and positions come from the WFS, on its
+    detector (``wfs.Nres / wfs.detector_binning`` pixels, ``wfs.pupil_centers``).
+
     ``ProcessFrame`` crops one image per pupil around ``wfs.pupil_centers``
-    (``Nres + Extract_pupils_pad`` pixels, or ``wfs.crop_size`` when the sensor
-    defines one, e.g. the whole frame of a ``FocalPlaneWFS``), bins it by
-    ``Bin_factor``, subtracts
-    the reference (``Substract_Reference``) and normalizes it. With
+    (the pupil plus ``extractPad`` output pixels, or ``wfs.crop_size`` when the
+    sensor defines one, e.g. the whole frame of a ``FocalPlaneWFS``), bins it by
+    ``binFactor`` (an exact sum of ``binFactor`` x ``binFactor`` detector pixels),
+    subtracts the reference (``subtractReference``) and normalizes it. With
     ``add_pupil_noise=True`` (the default, for training) each crop is jittered
-    in position (``Center_noise`` pixels) and size (``Pupil_size_noise``) so the
-    network learns to tolerate small pupil misregistrations; pass ``False`` for
-    evaluation. Call ``ProcessReference`` once with the WFS reference intensity
-    before processing frames, and again whenever the reference changes.
+    in position (``centerNoise`` output pixels) and size (``pupilSizeNoise``) so
+    the network learns to tolerate small pupil misregistrations; pass ``False``
+    for evaluation. Call ``ProcessReference`` once with the WFS reference
+    intensity before processing frames, and again whenever the reference changes.
 
     Examples
     --------
@@ -25,7 +31,7 @@ class FramePreprocess:
     >>> from AI4AO import PyramidWFS, FramePreprocess
     >>> p = Config.fromfile("Tutorials/basics/wfs_params_exp.py")
     >>> wfs = PyramidWFS(p.WFSParams, "cpu").eval()
-    >>> preprocess = FramePreprocess(p.WFSParams, wfs, "cpu")
+    >>> preprocess = FramePreprocess(p.PreprocessParams, wfs, "cpu")
     >>> preprocess.ProcessReference(wfs.reference_intensity)
     >>> with torch.no_grad():
     ...     x = preprocess.ProcessFrame(wfs(torch.zeros(2, 40, 40)), add_pupil_noise=False)
@@ -33,24 +39,35 @@ class FramePreprocess:
     torch.Size([2, 4, 46, 46])
     """
 
-    def __init__(self, wfsParams, wfs, device):
+    def __init__(self, PreprocessParams, wfs, device):
+        if "Nres" in PreprocessParams:
+            raise ValueError("FramePreprocess takes the PreprocessParams dict, not WFSParams "
+                             "(Ideas/27); the pupil size now comes from the WFS")
+        check_params_layout(PreprocessParams, "PreprocessParams")
         self.reference = 1.0
         self.normalization = 1.0
 
         self.device = device
-        
-        self.Substract_reference = wfsParams["Substract_Reference"]
-        self.bin_factor = wfsParams["Bin_factor"]
-        self.Nres = wfsParams["Nres"]
-        self.Centering_noise = wfsParams["Center_noise"] * wfsParams["Bin_factor"]
-        self.Extract_pupils_pad = wfsParams["Extract_pupils_pad"] * wfsParams["Bin_factor"]
-        self.Pupil_size_noise = wfsParams["Pupil_size_noise"]
+
+        self.bin_factor = PreprocessParams["binFactor"]
+        if int(self.bin_factor) != self.bin_factor or self.bin_factor < 1:
+            raise ValueError(f"binFactor must be a positive integer, got {self.bin_factor}")
+        self.bin_factor = int(self.bin_factor)
+        self.Substract_reference = PreprocessParams["subtractReference"]
+        # Pad and position jitter are given in output (binned) pixels; stored in detector pixels
+        self.Centering_noise = PreprocessParams["centerNoise"] * self.bin_factor
+        self.Extract_pupils_pad = PreprocessParams["extractPad"] * self.bin_factor
+        self.Pupil_size_noise = PreprocessParams["pupilSizeNoise"]
         self.wfs = wfs
+        # Pupil diameter on the WFS detector
+        b_det = getattr(wfs, "detector_binning", 1)
+        self.Nres = wfs.Nres // b_det if wfs.Nres % b_det == 0 else wfs.Nres / b_det
 
         # A sensor that images something other than pupils (a FocalPlaneWFS) gives its own crop size.
         crop_size = getattr(wfs, "crop_size", None)
-        self.Ncrop = int(crop_size) if crop_size is not None else self.Nres + self.Extract_pupils_pad
-        self.Nout = self.Ncrop // self.bin_factor
+        Ncrop = int(crop_size) if crop_size is not None else int(round(self.Nres + self.Extract_pupils_pad))
+        self.Nout = Ncrop // self.bin_factor
+        self.Ncrop = self.Nout * self.bin_factor  # whole output pixels of the crop, in detector pixels
         self.crop_center_offset = self.Ncrop // 2 - (self.Ncrop - 1) / 2
 
     def ProcessReference(self, reference_frame):
@@ -118,7 +135,13 @@ class FramePreprocess:
         images_expanded = images.unsqueeze(1).expand(B, C, *images.shape[-2:])
         images_expanded = images_expanded.reshape(B * C, 1, *images.shape[-2:])
 
-        grid = F.affine_grid(theta, size=(B * C, 1, self.Nout, self.Nout), align_corners=False)
+        # Sample every detector pixel of the window (Nout * binFactor points), then
+        # average binFactor x binFactor blocks: an exact bin (ProcessFrame's
+        # binFactor**2 makes it the sum), not a 2 x 2 bilinear read per output pixel.
+        n_fine = self.Nout * self.bin_factor
+        grid = F.affine_grid(theta, size=(B * C, 1, n_fine, n_fine), align_corners=False)
         patches = F.grid_sample(images_expanded, grid, mode="bilinear", padding_mode="zeros", align_corners=False)
+        if self.bin_factor > 1:
+            patches = F.avg_pool2d(patches, self.bin_factor)
 
         return patches.reshape(B, C, self.Nout, self.Nout)

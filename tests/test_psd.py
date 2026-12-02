@@ -156,7 +156,7 @@ def test_draw_ao_parameters_matches_phase_dataset(phase_dataset, tiny_atmos_para
         tiny_atmos_params["Nphases"], tiny_atmos_params["Layers"], tiny_atmos_params["r0"],
         tiny_atmos_params["L0"], tiny_loop_params["levelOfCorrection"], tiny_loop_params["loopGain"],
         tiny_loop_params["loopLeak"], wfs_params["Nphotons"], wfs_params["RON"],
-        tiny_loop_params["windSpeedVector"], phase_dataset.height_exp_dist_lambda, phase_dataset.device,
+        tiny_atmos_params["windSpeedVector"], phase_dataset.height_exp_dist_lambda, phase_dataset.device,
     )
     assert torch.equal(params["loop_gain"], phase_dataset.loopGain.reshape(-1))
     assert torch.equal(params["wind"][0], phase_dataset.windSpeedVector_x.reshape(params["wind"][0].shape))

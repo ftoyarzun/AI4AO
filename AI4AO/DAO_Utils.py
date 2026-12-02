@@ -14,24 +14,38 @@ except:
 
 
 class FramePreprocess:
-    def __init__(self, wfsParams, centers):
+    """NumPy frame preprocessing for the bench RTC: the counterpart of
+    AI4AO.FramePreprocess without the training jitter. `PreprocessParams` is the
+    instrument's preprocessing dict (subtractReference, extractPad, binFactor);
+    `pupil_size` is the pupil diameter on the detector (wfs.Nres /
+    wfs.detector_binning) and `centers` the integer (row, col) pupil centres on
+    the detector (wfs.pupil_centers). Crops are Nout * binFactor detector pixels,
+    Nout = (pupil_size + extractPad * binFactor) // binFactor, summed over
+    binFactor x binFactor blocks, so the output is (pupils, Nout, Nout) like the
+    training preprocessing."""
+
+    def __init__(self, PreprocessParams, pupil_size, centers):
+        from .Utils import check_params_layout
+        check_params_layout(PreprocessParams, "PreprocessParams")
         self.reference = 1.0
         self.normalization = 1.0
 
         self.centers = centers
 
-        self.Nres = wfsParams["Nres"]
-        self.Substract_reference = wfsParams["Substract_Reference"]
-        self.Bin_factor = wfsParams["Bin_factor"]
-        self.Extract_pupils_pad = (wfsParams["Extract_pupils_pad"] * wfsParams["Bin_factor"])
-        self.Ncrop = self.Nres + self.Extract_pupils_pad
+        self.Nres = pupil_size
+        self.Substract_reference = PreprocessParams["subtractReference"]
+        self.Bin_factor = int(PreprocessParams["binFactor"])
+        self.Extract_pupils_pad = PreprocessParams["extractPad"] * self.Bin_factor
+        self.Nout = int(round(self.Nres + self.Extract_pupils_pad)) // self.Bin_factor
+        self.Ncrop = self.Nout * self.Bin_factor
 
         self.yy, self.xx = np.meshgrid(np.arange(self.Ncrop), np.arange(self.Ncrop), indexing="ij")
 
         self.yy = self.yy[None]
         self.xx = self.xx[None]
 
-        centers = np.copy(centers)
+        # Integer pixel windows: fractional centres (a binned WFS's pupil_centers) are rounded
+        centers = np.rint(np.asarray(centers)).astype(np.int64)
 
         self.yy = (self.yy + centers[:, 0][..., None, None] - self.Ncrop // 2)  # [B,C,N,N]
         self.xx = (self.xx + centers[:, 1][..., None, None] - self.Ncrop // 2)  # [B,C,N,N]
@@ -60,6 +74,9 @@ class FramePreprocess:
 
     def GetPupils(self, images=None):
         patches = images[self.yy, self.xx]
+        b = self.Bin_factor
+        if b > 1:  # exact bin: sum of b x b blocks
+            patches = patches.reshape(*patches.shape[:-2], self.Nout, b, self.Nout, b).sum(axis=(-3, -1))
         return patches
 
 

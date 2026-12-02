@@ -118,7 +118,7 @@ class _TinyReconstructor(nn.Module):
 
 
 @pytest.fixture
-def noisy_twin(tiny_wfs_params, tiny_atmos_params, tiny_loop_params, tiny_dm_params, device):
+def noisy_twin(tiny_wfs_params, tiny_atmos_params, tiny_loop_params, tiny_dm_params, tiny_preprocess_params, device):
     from AI4AO.DeformableMirror import DeformableMirror
     from AI4AO.FramePreprocess import FramePreprocess
     from AI4AO.LossFunctions import LogResidualVarianceLoss
@@ -126,12 +126,12 @@ def noisy_twin(tiny_wfs_params, tiny_atmos_params, tiny_loop_params, tiny_dm_par
     from AI4AO.PyramidWFS import PyramidWFS
 
     params = tiny_wfs_params()
-    params.update(useNoise=True, Center_noise=0.3, Pupil_size_noise=0.02)
+    params.update(useNoise=True)
     wfs = PyramidWFS(params, device)
     wfs.eval()
     dm = DeformableMirror(params, tiny_dm_params, device)
     dm.eval()
-    fp = FramePreprocess(params, wfs, device)
+    fp = FramePreprocess(tiny_preprocess_params(centerNoise=0.3, pupilSizeNoise=0.02), wfs, device)
     fp.ProcessReference(wfs.reference_intensity)
     dataset = PhaseDataset(params, tiny_atmos_params, tiny_loop_params, tiny_dm_params, device)
     dataset.generateClosedLoop = True

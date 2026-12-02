@@ -572,19 +572,19 @@ def test_gradients_reach_the_learnable_masks_through_frame_and_fields(device):
 # As a sensor: FramePreprocess, inherited calibration
 # ---------------------------------------------------------------------------
 
-def test_frame_preprocess_crops_the_whole_frame(device, tiny_wfs_params):
+def test_frame_preprocess_crops_the_whole_frame(device, tiny_wfs_params, tiny_preprocess_params):
     camera = _camera(device, fov_pix=17).eval()
     assert camera.pupil_centers.tolist() == [[8, 8]] and camera.crop_size == 17
-    preprocess = FramePreprocess(tiny_wfs_params(), camera, device)
+    preprocess = FramePreprocess(tiny_preprocess_params(), camera, device)
     preprocess.ProcessReference(camera.reference_intensity)
     with torch.no_grad():
         frame = camera(_opd(device))
     crop = preprocess.GetTrainingPupils(frame, add_position_noise=False, add_size_noise=False)
     assert crop.shape == (2, 1, 17, 17)
     torch.testing.assert_close(crop[:, 0], frame, rtol=1e-5, atol=1e-7)
-    # pupil-plane sensors keep Nres + Extract_pupils_pad
+    # pupil-plane sensors keep Nres + extractPad
     pyramid = PyramidWFS(tiny_wfs_params(), device)
-    assert pyramid.crop_size is None and FramePreprocess(tiny_wfs_params(), pyramid, device).Ncrop == 16
+    assert pyramid.crop_size is None and FramePreprocess(tiny_preprocess_params(), pyramid, device).Ncrop == 16
 
 
 def _diversity_sensor(device, Nres=16):
@@ -626,3 +626,8 @@ def test_gradients_flow_through_the_polychromatic_camera(device, propagation):
     (psf.amax(dim=(-2, -1)).sum() + (torch.abs(camera.u_F1) ** 2).amax(dim=(-2, -1)).sum()).backward()
     for grad in (opd.grad, wavelength.grad):
         assert grad is not None and torch.isfinite(grad).all() and torch.any(grad != 0)
+
+
+def test_focal_plane_wfs_refuses_detector_binning(device, tiny_wfs_params):
+    with pytest.raises(ValueError, match="detectorBinning must be 1"):
+        FocalPlaneWFS(dict(tiny_wfs_params(), detectorBinning=2), device)
