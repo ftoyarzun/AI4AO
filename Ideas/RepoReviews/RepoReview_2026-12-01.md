@@ -86,17 +86,17 @@
 | ~~PHY-9~~ | ✅ closed, by design (12-02) | ~~unregularised `pinv` at `TorchPropagator.py:1050`~~. Decision: no SVD truncation, because low-order modes of a modal calibration can have small singular values and are the most important ones |
 | PHY-10 | ✅ fixed | quadrant centroids symmetric to <1e-3 px; flux 0.2500 each |
 | PHY-11 | ✅ fixed | DM code unchanged |
-| PHY-12 / PHY-17 | ❌ open ✔ | see PHY-17 in §4 |
+| ~~PHY-12 / PHY-17~~ | ✅ fixed (12-02) | ~~see PHY-17 in §4~~ pupil-plane sensors (`WFS.pupil_plane_grid`) raise unless `Nres` and `Nres * sampling` are both even integers (`WFS.CheckPupilGrid`); `Npix` rounds float error (38 · 140/38 → 140); cameras keep odd grids |
 | ~~PHY-13~~ | ✅ fixed (12-02) | ~~a list `Wavelength` still gives TypeError (`PhaseDataset.py:208`, `DeformableMirror.py:57`)~~ **12-02:** `Utils.band_centre`; DM, PhaseDataset, InfinitePhaseScreen and the PSFDataset default use λ_c = (min+max)/2 of a band (scintillation at λ_c is a narrow-band approximation); ~~the 32-step modulation cap is silent (`PyramidWFS.py:44,72`)~~ **12-02:** `PyramidWFS.ModulationSteps` warns when the cap lowers the count; the cap is `wfs.maxModulationSteps` (setter rebuilds) or `WFSParams["MaxModulationSteps"]` |
 | ~~PHY-14~~ | ✅ fixed (12-02) | ~~`TorchPropagator.py:1108` says "in meters" but returns modal coefficients~~ docstring now says DM modal or zonal coefficients |
-| PHY-15 | ❌ open ✔ | see §4 |
+| ~~PHY-15~~ | ✅ closed, by design (12-02) | ~~see §4~~ Decision: kept. Training starts from closed-loop screens so the network learns from established closed-loop residuals and keeps the loop closed; the dataset's level of correction (0–1) also covers open-loop states. The 7–13× quieter in-band residual of later loop iterations is accepted |
 | ~~PHY-16~~ | ✅ fixed (12-02) | ~~`Trainer.py:416,505,651` (delay 2) vs `:701,779,826` (delay 0)~~ every Trainer loop defaults to `delay=None` → the dataset's `LoopParams["delayFrames"]` (`Trainer._resolve_delay`). Changes recorded numbers: pass `delay=2` (train) / `delay=0` (evaluate) to reproduce older ones |
 | PHY-18 | ◐ partial | MFT camera exact. `propagation="fft"` peaks 0.7101/0.5333 vs (λ0/λ)² 0.6944/0.5102; its 500 nm channel is 0.957× mono; docstring `TorchPropagator.py:672-674` claims it matches |
 | ~~PHY-19~~ | ✅ fixed (12-02) | ~~`PhaseDataset.py:322` `if idx == 1`; `ds[0]` then `ds[5]` differ by 0.0~~ the wind phasor is still built lazily (never for idx 0 alone) but on the first idx > 0 after each `ds[0]`; idx 0 output is bit-identical |
 | PHY-20 | ◐ comment fixed | IF one pitch away at moffat 2: 0.251/0.408 for 0.15/0.36. Comment `DeformableMirror.py:218` fixed; `docs/params.md:84` not |
 | PHY-21 | ❌ open | code unchanged (`PSD.py:215,230`) |
 | PHY-22 | ❌ open | nm_rms includes piston (`Trainer.py:756`); Maréchal is piston-free (`:760`) |
-| PHY-23 | ❌ open, **wider** ✔ | Ekarus, Papyrus **and Rama** calibration notebooks, cell 26, `wfs(residual_opd)`. Floors 20.69 / 23.68 nm vs 7.73 / 0.42 nm with the reference subtracted |
+| ~~PHY-23~~ | ✅ fixed (12-02) | ~~Ekarus, Papyrus **and Rama** calibration notebooks, cell 26, `wfs(residual_opd)`. Floors 20.69 / 23.68 nm vs 7.73 / 0.42 nm with the reference subtracted~~ the three notebooks subtract `wfs.reference_intensity` |
 | PHY-24 | ❌ open (question) | `PSFDataset.py:196,415,424` |
 | DOC-5 | ❌ open | "the floor" at `Trainer.py:697,787`, `training.md:114`; 2×oracle − oracle = −51.0 ± 13.6 (open-loop dataset) / −38.8 ± 13.0 (closed-loop dataset) |
 | GRAD-1…6 | ✅ fixed, verified | 6-step learned-mask + reconstructor loops for 6 sensors, constant tensor count; 11 DM setters rebuild; `Physics_loss` FD 2.3e-6 |
@@ -106,9 +106,9 @@
 | GRAD-10 / ARCH-15 | ❌ open | `z_inv` (`Trainer.py:377`) is 14.6% stale after a 5° rotation; graph in train mode; `_linear_ready` never reset; `draw_step` leaves the last batch's photons and RON on the WFS |
 | GRAD-11 | ❌ open, OBVIOUS | `LossFunctions.py:137`: degree 3 NaN, degree 1 signed (0.400 vs 0.460); NaN gradient at z == Ze (deg 2, RMSE `:305`); LogResVar `:294` gives −inf |
 | GRAD-12 | ◐ partial | train-mode forward rebuilds a `SetMask` Pyramid mask (Δ 5.2e-3) |
-| GRAD-13 | ❌ open, **wider** ✔ | `train()` builds the reference with a graph (`TorchPropagator.py:1146-1148`); a `GetReconstructedOPD` loop crashes at step 1 for Pyramid / Zernike FFT / MTF; FocalPlaneWFS and coronagraphs also carry the graph |
+| ~~GRAD-13~~ | ✅ fixed (12-02) | ~~`train()` builds the reference with a graph (`TorchPropagator.py:1146-1148`); a `GetReconstructedOPD` loop crashes at step 1 for Pyramid / Zernike FFT / MTF; FocalPlaneWFS and coronagraphs also carry the graph~~ every train-mode forward rebuilds the reference on its own graph; a 3-step learned-mask loop runs for Pyramid, Zernike FFT and MTF (tested) |
 | GRAD-14 | ◐ half fixed | no AttributeError any more (`:249`); a base-WFS leaf mask must still be re-`SetMask`-ed every step |
-| GRAD-15 | ❌ open, **wider** | relative forward error after an eval-mode `load_state_dict`: DM 0.271, Pyramid 0.376, ZFFT 0.038, ZMTF 0.026, Coronagraph 0.087, FocalPlaneWFS 0.108; `LoadCalibration` is exact |
+| ~~GRAD-15~~ | ✅ fixed (12-02) | ~~relative forward error after an eval-mode `load_state_dict`: DM 0.271, Pyramid 0.376, ZFFT 0.038, ZMTF 0.026, Coronagraph 0.087, FocalPlaneWFS 0.108; `LoadCalibration` is exact~~ `WFS` and `DeformableMirror` register a `load_state_dict` post-hook that rebuilds the masks/reference (`RebuildMaskAndReference`; a camera rebuilds its reference on next use) and the influence functions (`_RebuildAfterSet`); a plain load now matches the source for DM, Pyramid, Zernike FFT/MTF and Coronagraph (tested) |
 | GRAD-16 | ❌ open, OBVIOUS | `DeformableMirror.py:548-557` |
 | GRAD-17 | ❌ open | `PSD.py:91` NaN gradient at L0 ≥ 1e6; CLTF NaN at ν=0, g=0, leak 1; PSFModel NaN at nphotons 0 (`PSD.py:339`) |
 | GRAD-18 | ❌ open | "whole chain" (`Trainer.py:315`, `training.md:6`); FD vs autograd 0.16–0.58 at cli 2–6 |
@@ -119,7 +119,7 @@
 | REPRO-4/5/7 | **[PENDING phase 2]** | re-evaluation of the instrument CNNs and comparison arms |
 | REPRO-6 | ❌ open | 8 comparison notebooks + BestCNN: hybrid vs `metrics` differ by −3…+20 nm (ELU 185.93/183.68, ReLU 515.44/526.99, BestCNN 176.31/174.67) |
 | REPRO-8 | ❌ open | DRY_RUN fails at cell 19 (`NameError: DM_SHM`); save path = load path; the saved optimizer state is empty (22.9 → 7.6 MB); `ref_opd` not saved |
-| REPRO-9 | ❌ open | now cell 35 `KeyError: 'phase'`, masked by REPRO-20 |
+| ~~REPRO-9~~ | ✅ fixed (12-02) | ~~now cell 34 `KeyError: 'phase'` (REPRO-20 fixed 12-02, so it is no longer masked)~~ the last cell reads `batch["opd"]`, names its OPDs `opd_*` and reports nm RMS (it printed OPD variances as rad²); the notebook runs end to end |
 | REPRO-10 | ❌ open | `groups=` still commented; `[40,40,11,11]` vs `[320,40,11,11]` |
 | REPRO-11 | ❌ open | Papyrus is missing 8 keys; DualSensorFusion/TwoStageAO lack `Wavelength`; `Extract_pupils` never read |
 | REPRO-12 | ◐ mostly open | see REPRO-12 in §4 |
@@ -198,7 +198,7 @@ Effort: S < ½ day, M ≈ 1–3 days, L > 3 days. Order: severity, then category
 
 ### High
 
-**PHY-15: Closed-loop screens pass through a second simulated loop. ✔** Phys · M · **decision needed**
+~~**PHY-15: Closed-loop screens pass through a second simulated loop. ✔** Phys · M · **decision needed**~~ ✅ closed by design 12-02 (see §2)
 - **Location:**
   - `PhaseDataset.py` (residual PSD);
   - `Trainer.py` `closed_loop_loss`/`_rollout`;
@@ -219,11 +219,11 @@ Effort: S < ½ day, M ≈ 1–3 days, L > 3 days. Order: severity, then category
   - (b) Closed-loop screens and a one-shot reconstruction (cheap, no dynamics).
   - (c) The dataset supplies only fitting/aliasing, and the loop adds the servo error.
 
-**REPRO-20: TrainExampleEkarus crashes at cell 12 (new in 68db7f8). OBVIOUS ✔** Repro · S
+~~**REPRO-20: TrainExampleEkarus crashes at cell 12 (new in 68db7f8). OBVIOUS ✔** Repro · S~~ ✅ fixed 12-02
 - **Location:** cell 12 calls `wfs.BuildInteractionMatrix()`; `modes` is required (`TorchPropagator.py:1052`). The notebook then also hits REPRO-9 at cell 35.
 - **Fix:** delete the cell (nothing downstream uses it), or call `wfs.BuildInteractionMatrix(dm(M2C.T))`.
 
-**PHY-23 (wider): Bench closed loop without reference subtraction in the Ekarus, Papyrus and Rama calibration notebooks. OBVIOUS ✔** Phys · S
+~~**PHY-23 (wider): Bench closed loop without reference subtraction in the Ekarus, Papyrus and Rama calibration notebooks. OBVIOUS ✔** Phys · S~~ ✅ fixed 12-02
 - **Location:** cell 26 of each, `wfs_signal = wfs(residual_opd)`.
 - **Evidence (smoke run, gain 0.1, 100 iterations):** floors of 20.69 nm (Ekarus) and 23.68 nm (Papyrus). With `- wfs.reference_intensity` they drop to 7.73 nm (still falling) and 0.42 nm.
 
@@ -235,7 +235,7 @@ Effort: S < ½ day, M ≈ 1–3 days, L > 3 days. Order: severity, then category
 - **Location:** `Trainer.py:416,505,651` (2) vs `:701,779,826` (0); `LoopParams["delayFrames"]=1` is read only by the datasets.
 - **Fix:** default `delay=None` → `dataset.delayFrames`. This changes recorded numbers.
 
-**PHY-17: Odd grids are silently wrong or crash (PHY-12 folded in). ✔** Phys · S · OBVIOUS assert
+~~**PHY-17: Odd grids are silently wrong or crash (PHY-12 folded in). ✔** Phys · S · OBVIOUS assert~~ ✅ fixed 12-02
 - **Evidence (`physics\s03_oddgrid.py`):**
   - Nres 41, sampling 3: Pyramid flux in the `pupil_centers` boxes is 0.323/0.147/0.072/0.147 (an even grid gives 0.164 each).
   - Zernike top half: 0.476.
@@ -253,20 +253,21 @@ Effort: S < ½ day, M ≈ 1–3 days, L > 3 days. Order: severity, then category
 - 2×oracle beats the oracle by 51.0 ± 13.6 nm (open-loop dataset) and 38.8 ± 13.0 nm (closed-loop dataset).
 - **Options:** reword; add a deadbeat oracle; or report both.
 
-**GRAD-13 (wider): The train-mode reference intensity carries a graph. ✔** Grad · S
+~~**GRAD-13 (wider): The train-mode reference intensity carries a graph. ✔** Grad · S~~ ✅ fixed 12-02
 - **Location:** `TorchPropagator.py:1146-1148`.
 - Learned-mask loops using `GetReconstructedOPD` crash at step 1 ("backward through the graph a second time") for Pyramid, Zernike FFT and Zernike MTF.
 - **Fix:** build the reference under `no_grad`, or rebuild it in each train-mode forward.
 
-**GRAD-15 (wider) + TEST-9: `load_state_dict` leaves masks and IFs stale.** Grad · S
+~~**GRAD-15 (wider) + TEST-9: `load_state_dict` leaves masks and IFs stale.** Grad · S~~ ✅ fixed 12-02 (see §2)
 - Relative forward error after load: DM 0.271, Pyramid 0.376, ZFFT 0.038, ZMTF 0.026, Coronagraph 0.087, FocalPlaneWFS 0.108.
 - `LoadCalibration` is exact, but no Pyramid/Zernike frame-equality round-trip test exists.
 - **Fix:** `register_load_state_dict_post_hook` → `BuildMask()`/`MakeZonalModes()`, plus a test.
 
-**GRAD-21: The GD warm start is undone by Adam's first step. ✔** Grad · S
+~~**GRAD-21: The GD warm start is undone by Adam's first step. ✔** Grad · S~~ ✅ resolved 12-02
 - **Location:** `GDReconstructor.py:222-230` (uncommitted).
 - **Evidence:** init at the truth, `"dm"` mode: coefficient error 5e-7 → **13.4%** after 1 iteration, 2.3% after 20, 4e-4 after 100. In `"dm+pixel"` mode the gradient is exactly 0, which hides it.
 - **Options:** an lr warm-up (also changes cold starts); a per-call lr; or document it.
+- **12-02, measured** (basics twin, Pyramid Mod 3, 64 modes, ~200 nm aberrations, 8 frames): Adam does kick a start at the truth to a few % error, but a warm start still ends ~10× closer than a cold one at every budget (10–300 iterations; e.g. 100 iterations: 9e-4 vs 9.5e-3 relative coefficient error). A linear lr warm-up was neutral to 2× worse (35 % start), and a 10× smaller lr much worse. So no warm-up was added (tried and removed); the behaviour is documented in `GDReconstructor.__call__`.
 
 **ARCH-27: Pupil-sensor settings are plain attributes. ✔** Arch · S–M
 - **Location:** `TorchPropagator.py:254-266`, `ZernikeWFS.py:222-224`.
@@ -453,9 +454,9 @@ Effort: S < ½ day, M ≈ 1–3 days, L > 3 days. Order: severity, then category
 
 ### Quick wins (OBVIOUS)
 
-1. **REPRO-20:** delete TrainExampleEkarus cell 12.
-2. **PHY-23:** in the Ekarus, Papyrus and Rama calibration notebooks, cell 26: `wfs(residual_opd) - wfs.reference_intensity`.
-3. **PHY-17:** even-size assert plus `//` padding.
+1. ~~**REPRO-20:** delete TrainExampleEkarus cell 12.~~ ✅
+2. ~~**PHY-23:** in the Ekarus, Papyrus and Rama calibration notebooks, cell 26: `wfs(residual_opd) - wfs.reference_intensity`.~~ ✅
+3. ~~**PHY-17:** even-size assert plus `//` padding.~~ ✅
 4. ~~**PHY-19:** `PhaseDataset.py:322`, `idx == 0`.~~ ✅
 5. **DOC-9:** replace `GetPSF` in the skill template.
 6. **REPRO-8/9/10:** DRY_RUN guards; `"opd"` key; `groups=n_channels`.

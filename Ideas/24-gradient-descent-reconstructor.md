@@ -162,7 +162,11 @@ says why σ is recommended. In `"pixel"` mode σ is not used.
 
 ### What is not done
 
-- No warm start, no coarse-to-fine, no early stopping, no per-instrument presets.
+- No coarse-to-fine, no early stopping, no per-instrument presets.
+- Warm start: added since (`gd(frames, init_opd=...)`, and a custom `loss=`). Measured 2026-12-02 on the
+  basics twin: ~10× lower coefficient error than a cold start at any `n_iter`, although Adam's
+  first steps kick even a start at the truth to a few %. An lr warm-up did not help, so there is
+  none. See RepoReview 2026-12-01 GRAD-21.
 - No regularization of the pixel map (see "Risks").
 - No sharing of `TwinCalibrator`'s static-offset code: those helpers handle one unbatched
   static map with its conversions between modes; here every frame has its own maps and the
