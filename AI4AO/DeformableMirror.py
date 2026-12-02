@@ -5,6 +5,13 @@ from .Utils import MakePupil, band_centre, set_frozen
 from .PhaseDataset import Zernike
 from .paths import ensure_parent
 
+def _rebuild_after_load(module, incompatible_keys):
+    """load_state_dict post-hook: the influence functions derive from the learnable
+    geometry, so rebuild them once the new values are in (in eval mode they are
+    otherwise only rebuilt by .eval() and the setters)."""
+    module._RebuildAfterSet()
+
+
 class DeformableMirror(nn.Module):
     """
     Deformable mirror: zonal commands to a mirror surface (OPD, meters).
@@ -104,6 +111,8 @@ class DeformableMirror(nn.Module):
         self.MakeZonalModes()
 
         self.initialized = True
+        # load_state_dict copies only the parameters: rebuild the influence functions
+        self.register_load_state_dict_post_hook(_rebuild_after_load)
         
 
     def forward(self, coefs):

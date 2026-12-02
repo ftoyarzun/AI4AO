@@ -424,3 +424,18 @@ def test_get_actuator_positions_is_differentiable(deformable_mirror):
     for name in ("_rotationAngle", "_grid_shift", "_radialScaling", "_tangentialScaling"):
         grad = getattr(deformable_mirror, name).grad
         assert grad is not None and grad.abs().sum() > 0, name
+
+
+def test_load_state_dict_rebuilds_the_influence_functions(tiny_wfs_params, tiny_dm_params, device):
+    """A plain load_state_dict (no LoadCalibration) into an eval-mode DM gives the
+    source's DM shapes (RepoReview 2026-12-01 GRAD-15)."""
+    from AI4AO.DeformableMirror import DeformableMirror
+    target = DeformableMirror(tiny_wfs_params(), tiny_dm_params, device).eval()
+    source = DeformableMirror(tiny_wfs_params(), tiny_dm_params, device,
+                              misreg={"rotationAngle": 7.0, "shiftX": 0.03, "shiftY": -0.02, "radialScaling": 1.0,
+                                      "tangentialScaling": -0.5, "anamorphosisAngle": 10.0}).eval()
+    commands = torch.randn(3, int(source.totalAct), device=device)
+    um = 1e6   # compare in microns: assert_close's default atol would hide errors on meters
+    assert not torch.allclose(target(commands) * um, source(commands) * um)
+    target.load_state_dict(source.state_dict())
+    torch.testing.assert_close(target(commands) * um, source(commands) * um)

@@ -98,6 +98,8 @@ class FocalPlaneWFS(WFS):
 
     normalize_frame = False
 
+    pupil_plane_grid = False  # the camera grid comes from sampling/fov, odd sizes included
+
     def __init__(self, ParamsDict, device, *, sampling=None, fov=None, fov_pix=None,
                  wavelength=None, ron=None, propagation="mft", focal_window=None,
                  focal_sampling=None, focal_outside="pass", learnable_masks=False,

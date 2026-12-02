@@ -618,3 +618,73 @@ def test_mft_hop_setters_are_guarded(device):
     fft = _fft_wfs(device)
     with pytest.raises(ValueError, match="SetMask"):
         fft.SetFocalMask(torch.zeros(10, 10, device=device))
+
+
+# ---------------------------------------------------------------------------
+# Pupil-plane grid checks (RepoReview 2026-12-01 PHY-17)
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("Nres, sampling", [(13, 3.0), (12, 3.25), (12, 2.75), (41, 2.5)])
+def test_pupil_plane_sensors_refuse_odd_or_fractional_grids(tiny_wfs_params, device, Nres, sampling):
+    from AI4AO.PyramidWFS import PyramidWFS
+    params = dict(tiny_wfs_params(), Nres=Nres, sampling=sampling)
+    for cls in (WFS, PyramidWFS):
+        with pytest.raises(ValueError, match="even integers"):
+            cls(params, device)
+
+
+def test_grid_size_survives_float_error(tiny_wfs_params, device):
+    # 38 * (140 / 38) is 139.99999999999997 in floating point
+    wfs = WFS(dict(tiny_wfs_params(), Nres=38, sampling=140 / 38), device)
+    assert wfs.Npix == 140
+
+
+def test_cameras_keep_odd_grids(tiny_wfs_params, device):
+    from AI4AO.FocalPlaneWFS import FocalPlaneWFS
+    camera = FocalPlaneWFS(dict(tiny_wfs_params(), Nres=13), device, sampling=3.0, fov_pix=17)
+    assert camera.Npix == 17
+    with torch.no_grad():
+        assert camera(torch.zeros(1, 13, 13, device=device)).shape == (1, 17, 17)
+
+
+# ---------------------------------------------------------------------------
+# load_state_dict rebuilds what derives from the parameters (RepoReview 2026-12-01 GRAD-15)
+# ---------------------------------------------------------------------------
+
+def _optics(name, tiny_wfs_params, tiny_zernike_wfs_params, device):
+    from AI4AO.Coronagraph import Coronagraph, DotOcculter
+    from AI4AO.PyramidWFS import PyramidWFS
+    from AI4AO.ZernikeWFS import ZernikeWFS
+    if name == "pyramid":
+        return PyramidWFS(tiny_wfs_params(modulation=2.0), device)
+    if name == "zernike_fft":
+        return ZernikeWFS(tiny_zernike_wfs_params(), device)
+    if name == "zernike_mtf":
+        return ZernikeWFS(tiny_zernike_wfs_params(use_mtf=True), device)
+    return Coronagraph(dict(tiny_wfs_params(), Nres=16, sampling=3.0), device, occulter=DotOcculter(3.0),
+                       lyot_ratio=0.85, apodizer_order=1)
+
+
+def _perturb(module, scale=0.05):
+    with torch.no_grad():
+        for p in module.parameters():
+            p.add_(scale * (p.abs().mean() + 0.1) * torch.randn_like(p))
+
+
+@pytest.mark.parametrize("name", ["pyramid", "zernike_fft", "zernike_mtf", "coronagraph"])
+def test_load_state_dict_rebuilds_masks_and_reference(tiny_wfs_params, tiny_zernike_wfs_params, device, name):
+    torch.manual_seed(0)
+    target = _optics(name, tiny_wfs_params, tiny_zernike_wfs_params, device).eval()
+    source = _optics(name, tiny_wfs_params, tiny_zernike_wfs_params, device)
+    _perturb(source)
+    source.eval()                                         # builds its mask and reference
+    target.useNoise = source.useNoise = False
+    target.load_state_dict(source.state_dict())           # plain load: no LoadCalibration
+    opd = 5e-8 * torch.randn(2, target.Nres, target.Nres, device=device)
+    with torch.no_grad():
+        expected = source(opd)
+        scale = 1 / expected.abs().max()   # order-1 values, so the default atol can't hide an error
+        torch.testing.assert_close(target(opd) * scale, expected * scale)
+    if target.reference_intensity is not None:            # a camera rebuilds it on its next use
+        torch.testing.assert_close(target.reference_intensity * scale, source.reference_intensity * scale)
+        assert not target.reference_intensity.requires_grad   # eval: rebuilt without a graph

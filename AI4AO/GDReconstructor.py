@@ -192,7 +192,11 @@ class GDReconstructor:
         the batch) is the starting point of the fit, e.g. the previous frame's
         ``gd.opd`` or another sensor's estimate; default zero. In ``"dm"`` mode
         the fit starts at the DM's least-squares fit to it, in the other modes
-        exactly at it.
+        exactly at it. Adam's first steps move every coordinate by about ``lr``
+        whatever the gradient, so even a start at the truth is kicked away (to a
+        few % error) before it converges again; a warm start still ends about 10x
+        closer than a cold one at any n_iter (basics twin, 10-300 iterations). An
+        lr warm-up did not help there, so there is none.
         """
         if self.wfs.training or self.dm.training:
             raise RuntimeError("GDReconstructor needs a frozen twin: call wfs.eval() and dm.eval()")

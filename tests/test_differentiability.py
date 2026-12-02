@@ -1,6 +1,7 @@
 """Differentiability is a first-class, non-negotiable constraint anywhere in
 the OPD -> WFS/mask -> DM -> loss chain per CLAUDE.md. These tests check
 gradient flow explicitly, distinct from "does it run" coverage elsewhere."""
+import pytest
 import torch
 import torch.nn as nn
 
@@ -239,3 +240,40 @@ def test_gradient_flows_to_the_coronagraph_masks(tiny_wfs_params, device):
         assert mask.grad is not None and torch.isfinite(mask.grad).all() and torch.any(mask.grad != 0)
     c.eval()
     assert not any(mask.requires_grad for mask in masks)
+
+
+# ---------------------------------------------------------------------------
+# Learned optics in a loop that uses the reference (RepoReview 2026-12-01 GRAD-13)
+# ---------------------------------------------------------------------------
+
+def _sensors(tiny_wfs_params, tiny_zernike_wfs_params, device):
+    from AI4AO.PyramidWFS import PyramidWFS
+    from AI4AO.ZernikeWFS import ZernikeWFS
+    return {"pyramid": PyramidWFS(tiny_wfs_params(), device),
+            "zernike_fft": ZernikeWFS(tiny_zernike_wfs_params(), device),
+            "zernike_mtf": ZernikeWFS(tiny_zernike_wfs_params(use_mtf=True), device)}
+
+
+@pytest.mark.parametrize("name", ["pyramid", "zernike_fft", "zernike_mtf"])
+def test_learned_mask_loop_with_the_reference_runs_several_steps(tiny_wfs_params, tiny_zernike_wfs_params,
+                                                                 device, name):
+    """Each train-mode forward rebuilds the reference on its own graph, so a loss on
+    frame - reference can backpropagate step after step (it failed at step 1 when the
+    reference kept the graph of train())."""
+    wfs = _sensors(tiny_wfs_params, tiny_zernike_wfs_params, device)[name].train()
+    wfs.useNoise = False
+    params = [p for p in wfs.parameters() if p.requires_grad]
+    assert params
+    optimizer = torch.optim.Adam(params, lr=1e-3)
+    for _ in range(3):
+        opd = 5e-8 * torch.randn(2, wfs.Nres, wfs.Nres, device=device)
+        optimizer.zero_grad()
+        loss = (wfs(opd) - wfs.reference_intensity).pow(2).sum()
+        loss.backward()
+        optimizer.step()
+    assert any(p.grad is not None and p.grad.abs().sum() > 0 for p in params)
+
+
+def test_eval_reference_has_no_graph(pyramid_wfs):
+    pyramid_wfs.eval()
+    assert not pyramid_wfs.reference_intensity.requires_grad

@@ -178,6 +178,13 @@ def FFTGridSize(Nres, sampling):
     return Nres + 2 * (int(np.round(Nres * (sampling - 1))) // 2)
 
 
+def _rebuild_after_load(module, incompatible_keys):
+    """load_state_dict post-hook: the mask and the reference are derived from the
+    learnable parameters, so rebuild them once the new values are in (in eval mode
+    they are otherwise only rebuilt by .eval())."""
+    module.RebuildMaskAndReference()
+
+
 class WFS(nn.Module):
     """
     Base optical propagator shared by every wavefront sensor: the optical-train
@@ -222,6 +229,10 @@ class WFS(nn.Module):
     torch.Size([2, 1, 1, 120, 120])
     """
 
+    # A pupil-plane sensor's detector frame is the zero-padded P2 pupil grid, so it needs
+    # an integer, even Nres * sampling with an even padding; a camera sets its own grid.
+    pupil_plane_grid = True
+
     def __init__(self, ParamsDict, device, keep_fields=False):
         """
         Parameters
@@ -261,7 +272,12 @@ class WFS(nn.Module):
         self.wavelength = ParamsDict["Wavelength"]
         self.Nres = ParamsDict["Nres"]
         self.sampling = ParamsDict["sampling"]
-        self.Npix = int(self.Nres * self.sampling)  # propagation grid
+        npix = self.Nres * self.sampling
+        # propagation grid; round an Nres * sampling that is an integer up to float error
+        # (38 * (140 / 38) = 139.99999999999997 must give 140, not 139)
+        self.Npix = int(round(npix)) if abs(npix - round(npix)) < 1e-6 else int(npix)
+        if self.pupil_plane_grid:
+            self.CheckPupilGrid(npix)
         check_params_layout(ParamsDict, "WFSParams")
         self.detector_binning = ParamsDict.get("detectorBinning", 1)
         if int(self.detector_binning) != self.detector_binning or self.detector_binning < 1:
@@ -305,6 +321,20 @@ class WFS(nn.Module):
         # The base defaults; subclasses call their own ConfigureOptics once the
         # settings it depends on exist.
         WFS.ConfigureOptics(self)
+        # load_state_dict copies only the parameters: rebuild what derives from them
+        self.register_load_state_dict_post_hook(_rebuild_after_load)
+
+    def CheckPupilGrid(self, npix):
+        """Raise unless Nres and Npix = Nres * sampling are both even integers.
+        The pupil-plane chain pads the Nres pupil by (Npix - Nres) / 2 on each side and
+        centres its masks between the two middle pixels, so an odd or fractional grid
+        misplaces the pupils or makes the grid sizes disagree (RepoReview 2026-12-01
+        PHY-17)."""
+        if abs(npix - self.Npix) > 1e-6 or self.Npix % 2 or self.Nres % 2:
+            raise ValueError(
+                f"{type(self).__name__}: Nres = {self.Nres} and Nres * sampling = {npix:g} must both be "
+                f"even integers (sampling = {self.sampling:g}); choose an even Nres and "
+                f"sampling = Npix / Nres for an even Npix.")
 
     @property
     def Ndet(self):
@@ -551,7 +581,11 @@ class WFS(nn.Module):
 
     def forward(self, opd, pupil = None, collapse_wvl = True):
         if self.training:
+            # Learnable optics: rebuild the mask, and the reference from it, on this
+            # call's graph, so a loss that uses the reference (GetReconstructedOPD)
+            # never backpropagates through the graph of an earlier, freed step.
             self.BuildMask()
+            self.BuildReferenceIntensity()
         return self.Propagator(opd, pupil, collapse_wvl)
 
     def Propagator(self, opd, pupil = None, collapse_wvl = True):
@@ -1186,6 +1220,8 @@ class WFS(nn.Module):
         self.ApplyCalibrationConfig(checkpoint.get("config", {}))
         self.load_state_dict(checkpoint["model"])
 
+        # The load hook already rebuilt the mask; build the reference now too (a
+        # camera's hook leaves it for its next use), without a graph.
         with torch.no_grad():
             self.BuildMask()
             self.BuildReferenceIntensity()
