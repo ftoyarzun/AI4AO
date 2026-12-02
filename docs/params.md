@@ -32,11 +32,12 @@ constructor doesn't use can be left out of the dict it receives.
 | `sampling` | float | Zero-padding factor of the WFS propagation: detector frames are `Nres * sampling` pixels across. Also the default PSF sampling, in pixels per λ/D. | WFS, PSFDataset |
 | `D` | m | Telescope diameter | WFS, PhaseDataset, DM |
 | `centralObstruction` | fraction | Central obstruction, as a fraction of the pupil radius (0 = none) | WFS |
-| `Wavelength` | m | Sensing wavelength. OPD becomes phase at this wavelength, and the DM's modal basis is scaled with it (1 unit = 1 rad RMS). | WFS, DM, PhaseDataset |
+| `Wavelength` | m, scalar or list | Sensing wavelength, or a band (a list of wavelengths propagated in parallel). OPD becomes phase at this wavelength. The DM's modal basis (1 unit = 1 rad RMS) and the scintillation use the band centre (min + max) / 2. | WFS, DM, PhaseDataset |
 | `useNoise` | bool | Add Poisson and read-out noise to the detector frames | WFS |
 | `Nphotons` | `[min, max]`, log10 | Range of **log10** of the photons per frame | PhaseDataset, PSFDataset |
 | `RON` | `[min, max]` | Read-out noise per pixel per frame | PhaseDataset, PSFDataset |
-| `Modulation` | λ/D | Pyramid modulation radius (0 = unmodulated). Can be changed later with `wfs.modulation`. | PyramidWFS |
+| `Modulation` | λ/D | Pyramid modulation radius (0 = unmodulated). Can be changed later with `wfs.modulation`. Saved and restored by `SaveCalibration`/`LoadCalibration`. | PyramidWFS |
+| `MaxModulationSteps` | steps | Optional (default 32). Cap on the number of modulation steps (about one per λ/D of circumference, a multiple of 4); a warning says when it lowers the count. Can be changed later with `wfs.maxModulationSteps`. | PyramidWFS |
 | `MaskType` | str | `"zwfs"` (or `"zernike"`) for a Zernike WFS, `"vzwfs"` for a vector Zernike WFS | ZernikeWFS |
 | `Use_MTF` | bool | Propagate with a zoomed matrix Fourier transform instead of an FFT. Optional for `WFS` (default `False`), required by `ZernikeWFS`. | WFS, ZernikeWFS |
 | `MTF_upscale` | int | Focal-plane zoom factor of the MTF path | ZernikeWFS |
@@ -67,7 +68,7 @@ These keys shape the temporal evolution and, in closed-loop mode
 | Key | Type / unit | Meaning | Read by |
 |---|---|---|---|
 | `loopFrequency` | Hz | Loop rate, which is also the time step between frames | PhaseDataset, PSFDataset |
-| `delayFrames` | frames | Loop delay used in the servo-lag (temporal error) model | PhaseDataset, PSFDataset |
+| `delayFrames` | frames | Loop delay used in the servo-lag (temporal error) model, and the default loop delay of `Trainer` training and evaluation | PhaseDataset, PSFDataset, Trainer |
 | `windSpeedVector` | `[min, max]`, m/s | Wind speed per layer. Directions are uniform in 0–2π. | PhaseDataset, PSFDataset |
 | `levelOfCorrection` | `[min, max]` | Fraction of the correctable band that the loop corrects (0 = open loop, 1 = full correction) | PhaseDataset, PSFDataset |
 | `loopGain` | `[min, max]` | Integrator gain | PhaseDataset, PSFDataset |

@@ -1105,7 +1105,7 @@ class WFS(nn.Module):
         Args:
             intensity (torch tensor): Measured intensity (with noise, if applicable)
         Returns:
-            torch tensor: Reconstructed OPD aberration, in meters
+            torch tensor: Reconstructed OPD aberration, in DM modal or zonal coefficients
         """
 
         if self.reference_intensity is None:
@@ -1118,19 +1118,35 @@ class WFS(nn.Module):
 
         return temp
 
+    def CalibrationConfig(self):
+        """Optical settings that are plain attributes, not in the state_dict, but that a
+        calibration depends on (e.g. a Pyramid's modulation). SaveCalibration stores them
+        and LoadCalibration restores them. Subclasses with such settings override this
+        and ApplyCalibrationConfig."""
+        return {}
+
+    def ApplyCalibrationConfig(self, config):
+        """Restore the settings of CalibrationConfig from a calibration file, without
+        rebuilding the mask (LoadCalibration rebuilds it afterwards)."""
+
     def LoadCalibration(self, file_path):
+        """Load a calibration saved by SaveCalibration: the optical settings of
+        CalibrationConfig (a file saved before they were stored keeps the current
+        ones), then the learnable parameters; the mask and reference are rebuilt."""
         # map_location so a checkpoint saved on CUDA still loads on a CPU-only machine
         checkpoint = torch.load(file_path, map_location=self.device)
-        model = checkpoint["model"]
-        self.load_state_dict(model)
+        self.ApplyCalibrationConfig(checkpoint.get("config", {}))
+        self.load_state_dict(checkpoint["model"])
 
         with torch.no_grad():
             self.BuildMask()
             self.BuildReferenceIntensity()
 
     def SaveCalibration(self, file_path):
+        """Save the learnable parameters (state_dict) and the optical settings of
+        CalibrationConfig, so LoadCalibration restores the same operating point."""
         ensure_parent(file_path)
-        torch.save({"model": self.state_dict()}, file_path)
+        torch.save({"model": self.state_dict(), "config": self.CalibrationConfig()}, file_path)
 
     def train(self, mode=True):
         # Let PyTorch handle the normal train/eval behavior

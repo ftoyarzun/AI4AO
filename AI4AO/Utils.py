@@ -16,6 +16,26 @@ def seed_everything(seed):
     np.random.seed(seed)
 
 
+def band_centre(wavelength):
+    """Centre (min + max) / 2 of a wavelength band, as a float in meters.
+
+    `wavelength` is a scalar or a sequence/1-D tensor of wavelengths (the
+    ``WFSParams["Wavelength"]`` convention). Modules that need a single
+    wavelength while the WFS senses a band (the DM's modal basis, the datasets'
+    scintillation) use this lambda_c, the same one the WFS masks are designed at
+    (WFS.ChromaticRatio).
+
+    >>> band_centre(635e-9)
+    6.35e-07
+    >>> round(band_centre([600e-9, 650e-9, 800e-9]) * 1e9, 6)
+    700.0
+    """
+    w = torch.as_tensor(wavelength, dtype=torch.float64).reshape(-1)
+    if w.numel() == 0 or not torch.all(w > 0):
+        raise ValueError(f"wavelength must be positive and non-empty, got {wavelength!r}")
+    return float((w.min() + w.max()) / 2)
+
+
 class DelayLine:
     """FIFO of past reconstructor outputs for a loop delay of `delay` frames.
 

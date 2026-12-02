@@ -226,3 +226,26 @@ def test_odd_nres_is_supported(tiny_wfs_params, tiny_atmos_params, tiny_loop_par
         assert sample["opd"].shape == (tiny_atmos_params["Nphases"], 13, 13)
         assert sample["pupil"].shape == (tiny_atmos_params["Nphases"], 13, 13)
         assert torch.isfinite(sample["opd"]).all()
+
+
+def test_non_sequential_index_is_translated(phase_dataset):
+    """ds[5] right after ds[0] is the atmosphere 5 frames later, as when every
+    index in between is visited (RepoReview 2026-12-01 PHY-19)."""
+    first = phase_dataset[0]["opd"].clone()
+    jumped = phase_dataset[5]["opd"].clone()
+    for idx in range(1, 6):   # same draw: only idx 0 redraws
+        sequential = phase_dataset[idx]["opd"]
+    assert not torch.equal(jumped, first)
+    assert torch.equal(jumped, sequential)
+
+
+def test_new_draw_rebuilds_the_wind_phasor(phase_dataset):
+    phase_dataset[0]
+    phase_dataset[1]
+    wind_before = phase_dataset.windSpeedVector_x.clone()
+    phasor_before = phase_dataset.translationPhase
+    phase_dataset[0]          # new draw: new winds, phasor rebuilt on the next idx > 0
+    assert phase_dataset.translationPhase is None
+    phase_dataset[1]
+    assert not torch.equal(phase_dataset.windSpeedVector_x, wind_before)
+    assert not torch.equal(phase_dataset.translationPhase, phasor_before)

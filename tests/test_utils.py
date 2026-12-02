@@ -393,3 +393,36 @@ def test_save_gif_too_many_colormaps_raises(tmp_path):
     from AI4AO.Utils import save_gif
     with pytest.raises(ValueError):
         save_gif(_gif_frames(2), tmp_path / "a.gif", colors=20, cmaps=["RdBu_r", "viridis", "magma", "gray"])
+
+# ---------------------------------------------------------------------------
+# band_centre and a band-valued WFSParams["Wavelength"] (RepoReview 2026-12-01 PHY-13)
+# ---------------------------------------------------------------------------
+
+def test_band_centre_scalar_is_exact_and_band_is_min_max_mean():
+    from AI4AO.Utils import band_centre
+    assert band_centre(635e-9) == 635e-9
+    assert band_centre(torch.tensor([800e-9, 600e-9, 650e-9])) == pytest.approx(700e-9, rel=1e-12)
+    with pytest.raises(ValueError):
+        band_centre([])
+    with pytest.raises(ValueError):
+        band_centre([-1e-6])
+
+
+def test_dm_and_datasets_accept_a_wavelength_band(tiny_wfs_params, tiny_atmos_params,
+                                                   tiny_loop_params, tiny_dm_params, device):
+    from AI4AO.DeformableMirror import DeformableMirror
+    from AI4AO.InfinitePhaseScreen import InfinitePhaseScreen
+    from AI4AO.PhaseDataset import PhaseDataset
+    mono = tiny_wfs_params()
+    mono["Wavelength"] = 700e-9
+    band = dict(mono, Wavelength=[600e-9, 700e-9, 800e-9])
+
+    dm_band = DeformableMirror(band, tiny_dm_params, device)
+    dm_mono = DeformableMirror(mono, tiny_dm_params, device)
+    assert dm_band.wavelength == pytest.approx(700e-9, rel=1e-12)
+    assert torch.allclose(dm_band.MakeZernikeM2C(5), dm_mono.MakeZernikeM2C(5))
+
+    for cls in (PhaseDataset, InfinitePhaseScreen):
+        ds = cls(band, tiny_atmos_params, tiny_loop_params, tiny_dm_params, device)
+        assert ds.wavelength == pytest.approx(700e-9, rel=1e-12)
+        assert torch.isfinite(ds[0]["opd"]).all()

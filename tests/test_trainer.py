@@ -316,7 +316,7 @@ def test_train_is_bit_identical_to_frozen_reference(noisy_twin, closed_loop_iter
     seed_everything(5)
     ref_loss, ref_ideal = _reference_train(trainer_ref, steps, closed_loop_iterations)
     seed_everything(5)
-    new_loss, new_ideal = trainer_new.train(steps, closed_loop_iterations)
+    new_loss, new_ideal = trainer_new.train(steps, closed_loop_iterations, delay=2)   # the old fixed delay
 
     assert torch.isfinite(ref_loss).all()
     assert torch.equal(new_loss, ref_loss)
@@ -340,7 +340,7 @@ def test_evaluate_with_old_window_is_bit_identical_to_frozen_reference(noisy_twi
     seed_everything(9)
     ref = _reference_evaluate(trainer, n_steps=10)
     seed_everything(9)
-    new = trainer.evaluate(n_steps=10, loop_start=0.3, psf_fov=PSF_FOV)
+    new = trainer.evaluate(n_steps=10, delay=0, loop_start=0.3, psf_fov=PSF_FOV)   # the old fixed delay
 
     for key, value in ref.items():
         assert torch.equal(getattr(new, key), value), key
@@ -528,6 +528,25 @@ def test_rollout_residual_grows_with_loop_delay(noisy_twin):
     assert nm[0] < nm[1] < nm[2]
 
 
+
+def test_default_delay_is_the_dataset_delay_frames(noisy_twin):
+    """Training and evaluation both default to LoopParams["delayFrames"] (PHY-16)."""
+    trainer = _trainer(noisy_twin)
+    oracle = {"oracle": trainer.oracle_reconstructor()}
+    kw = dict(seeds=[4], n_steps=12, gain=0.4, leak=1.0, loop_start=0.0, record_start=0.5, psf_fov=PSF_FOV)
+    noisy_twin.dataset.delayFrames = 2
+    default = trainer.evaluate_many(oracle, **kw).nm_rms["oracle"]
+    assert default == trainer.evaluate_many(oracle, delay=2, **kw).nm_rms["oracle"]
+    assert default != trainer.evaluate_many(oracle, delay=0, **kw).nm_rms["oracle"]
+    assert trainer._resolve_delay(None) == 2 and trainer._resolve_delay(0) == 0
+
+
+def test_default_delay_needs_a_dataset_with_delay_frames(noisy_twin):
+    from types import SimpleNamespace
+    with pytest.raises(ValueError, match="delayFrames"):
+        _trainer(noisy_twin)._resolve_delay(None, SimpleNamespace())
+
+
 def test_evaluate_many_pairs_models_and_reports(noisy_twin):
     trainer = _trainer(noisy_twin)
     model = noisy_twin.make_model()
@@ -644,7 +663,8 @@ def test_output_written_once_after_last_stage(noisy_twin, tmp_path):
     assert _same_weights(other, _weights(model))
     assert checkpoint["recipes"] == [asdict(_RECIPE)] * 2
     assert checkpoint["stages"] == [asdict(s) for s in _STAGES]
-    assert (checkpoint["delay"], checkpoint["seed"], checkpoint["init"]) == (2, 0, None)
+    # delay=None resolves to the dataset's LoopParams["delayFrames"] (1 in conftest)
+    assert (checkpoint["delay"], checkpoint["seed"], checkpoint["init"]) == (1, 0, None)
     assert [len(t) for t in checkpoint["loss_history"]] == [3, 2]
     assert checkpoint["optimizer_state_dict"] is not None
     with pytest.raises(FileNotFoundError):

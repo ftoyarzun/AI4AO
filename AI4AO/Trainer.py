@@ -11,8 +11,10 @@ Two loops, both over several networks on shared conditions (Ideas/19):
   paired differences against a baseline.
 
 `Trainer.train()` and `Trainer.evaluate()` are single-network wrappers of these two
-loops. `train()` is bit-identical to the version before the refactor; `evaluate()`
-closes the loop at 0.2 n instead of 0.3 n (`loop_start=0.3` gives the old rollout).
+loops. Both loops close the loop with the dataset's `LoopParams["delayFrames"]`
+unless `delay=` is given (training used 2 and evaluation 0 before; pass those to
+reproduce older numbers). `evaluate()` closes the loop at 0.2 n instead of 0.3 n
+(`loop_start=0.3` gives the old rollout).
 """
 from __future__ import annotations
 
@@ -384,6 +386,18 @@ class Trainer:
             self._camera = FocalPlaneWFS.from_wfs(self.wfs)
         return self._camera
 
+    def _resolve_delay(self, delay, dataset=None):
+        """The loop delay in frames: `delay` if given, else the dataset's
+        LoopParams["delayFrames"], so training and evaluation close the loop with the
+        delay the params file sets (and the one the closed-loop screens assume)."""
+        if delay is not None:
+            return delay
+        dataset = dataset if dataset is not None else self.dataset
+        if not hasattr(dataset, "delayFrames"):
+            raise ValueError("delay=None reads the dataset's delayFrames (LoopParams['delayFrames']), "
+                             "but this dataset has none: pass delay= explicitly")
+        return dataset.delayFrames
+
     def _require_reconstructor(self, what):
         if self.phaseReconstructor is None:
             raise ValueError(f"Trainer.{what} needs a phaseReconstructor, and this trainer was built "
@@ -413,11 +427,12 @@ class Trainer:
         frames0_raw = self.wfs(batches[0]["opd"], batches[0]["pupil"])
         return StepDraw(batches, frames0_raw, self.framePreprocessor.ProcessFrame(frames0_raw))
 
-    def closed_loop_loss(self, model, loss_fn, draw, delay=2, track_ideal=False):
+    def closed_loop_loss(self, model, loss_fn, draw, delay=None, track_ideal=False):
         """One model's closed loop on a pre-drawn step. Returns (loss, ideal_loss), both
         averaged over the closed-loop iterations; ideal_loss is None unless track_ideal.
         The loop delay `delay` (frames, may be fractional) follows DelayLine's convention;
-        2 is what train() always used."""
+        None (default) is the dataset's LoopParams["delayFrames"]."""
+        delay = self._resolve_delay(delay)
         M2C_T = self.M2C.T
         gain, leak = draw.batches[0]["loop_gain"], draw.batches[0]["loop_leak"]
         n = len(draw.batches)
@@ -502,7 +517,7 @@ class Trainer:
                         raise ValueError(f"run {r.name!r}: recipe group {group!r} is not a "
                                          f"submodule of the model") from None
 
-    def train_many(self, runs, stages, *, default_recipe=Recipe(), delay=2, seed=None,
+    def train_many(self, runs, stages, *, default_recipe=Recipe(), delay=None, seed=None,
                    skip_trained=False, print_every=None, time_runs=False):
         """Train every run on the same draws, stage by stage, one graph alive at a time.
 
@@ -523,12 +538,15 @@ class Trainer:
         3. Save: after the last stage, the final weights go to `output`. An existing file
            there is first renamed to <stem>.prev<suffix>, so one previous version is kept.
 
+        `delay` is the loop delay in frames (DelayLine's convention); None (default) is
+        the dataset's LoopParams["delayFrames"], the same delay evaluate_many uses.
         `seed` (optional) is applied once with seed_everything before the first draw.
         With `time_runs`, CUDA is synchronized around every step to time each run.
         Returns a TrainingReport.
         """
         runs, stages = list(runs), list(stages)
         self._validate(runs, stages, default_recipe)
+        delay = self._resolve_delay(delay)
         t_start = time.perf_counter()
         self._freeze_twin()
         cuda = torch.device(self.device).type == "cuda"
@@ -648,7 +666,7 @@ class Trainer:
             print(f"{run.name}: previous {path.name} kept as {previous.name}")
         os.replace(tmp, path)
 
-    def train(self, training_steps = 1000, closed_loop_iterations = 1, *, delay=2, recipe=None,
+    def train(self, training_steps = 1000, closed_loop_iterations = 1, *, delay=None, recipe=None,
               diagnostics=None, log_every=250, track_ideal=True):
         """Train self.phaseReconstructor for training_steps // closed_loop_iterations
         optimizer steps (training_steps counts simulated frames). Single-network wrapper of
@@ -698,7 +716,7 @@ class Trainer:
         return lambda wfs_frames, residual_opd: residual_opd.flatten(start_dim=-2) @ self.z_inv
 
     @torch.no_grad()
-    def _rollout(self, reconstruct, dataset, n_steps, delay=0, gain=None, leak=None,
+    def _rollout(self, reconstruct, dataset, n_steps, delay=None, gain=None, leak=None,
                  loop_start=0.2, record_start=0.3, keep_trajectories=False,
                  psf_sampling=4, psf_fov=20):
         """Closed-loop rollout of `reconstruct(wfs_frames, residual_opd) -> modes`.
@@ -722,7 +740,7 @@ class Trainer:
         self.wfs.SetPhotonsAndRON(batch["nphotons"], batch["ron"])
         z_estimated = torch.zeros(opd_gt.shape[0], self.z_inv.shape[-1], device=self.device)
         opd_reconstructed = torch.zeros_like(opd_gt)
-        line = DelayLine(delay)
+        line = DelayLine(self._resolve_delay(delay, dataset))
 
         record_from = int(n_steps * record_start)
         pupil = self.wfs.pupil.bool()
@@ -776,7 +794,7 @@ class Trainer:
         return metrics, result
 
     def evaluate_many(self, reconstructors, seeds=EVAL_SEEDS, n_steps=100, *, dataset=None,
-                      baseline=None, references=(), delay=0, gain=None, leak=None, loop_start=0.2,
+                      baseline=None, references=(), delay=None, gain=None, leak=None, loop_start=0.2,
                       record_start=0.3, keep_trajectories=False, psf_sampling=4, psf_fov=20):
         """Closed-loop rollouts of every reconstructor (name -> nn.Module or callable
         (wfs_frames, residual_opd) -> modes) under identical conditions:
@@ -785,8 +803,9 @@ class Trainer:
         `references` adds the reference reconstructors, after the networks and under
         their own names: "linear" (linear_reconstructor()) and/or "oracle"
         (oracle_reconstructor(), the floor), e.g. references=("linear", "oracle").
-        They can also serve as the baseline. dm and wfs are put in eval mode. See
-        _rollout for the window and the metrics. Returns an EvaluationReport;
+        They can also serve as the baseline. dm and wfs are put in eval mode. The loop
+        delay `delay` (frames) defaults to the dataset's LoopParams["delayFrames"], as in
+        train_many. See _rollout for the window and the metrics. Returns an EvaluationReport;
         print(report.table()) for the summary."""
         builders = {"linear": self.linear_reconstructor, "oracle": self.oracle_reconstructor}
         if isinstance(references, str):
@@ -823,13 +842,15 @@ class Trainer:
 
     @torch.no_grad()
     def evaluate(self, n_steps = 100, dataset = None, gain = None, leak = None, psf_sampling = 4,
-                 psf_fov = 20, delay = 0, loop_start = 0.2, record_start = 0.3):
+                 psf_fov = 20, delay = None, loop_start = 0.2, record_start = 0.3):
         """Closed-loop rollout of self.phaseReconstructor with no backprop and no pupil
         noise, for inspection/plotting. Does not reseed. dm and wfs are put in eval mode.
         Returns an EvaluationResult with every frame, and the metrics of frames
         i >= int(record_start * n_steps) in result.metrics (see _rollout).
-        The loop closes for i > loop_start * n_steps; loop_start=0.3 reproduces the
-        evaluate() of before train_many/evaluate_many exactly."""
+        The loop closes for i > loop_start * n_steps. `delay` defaults to the dataset's
+        LoopParams["delayFrames"] (before PHY-16 it was 0 here and 2 in train());
+        delay=0, loop_start=0.3 reproduces the evaluate() of before
+        train_many/evaluate_many exactly."""
         self._require_reconstructor("evaluate")
         self._freeze_twin()
         _, result = self._rollout(self.as_reconstructor(self.phaseReconstructor),

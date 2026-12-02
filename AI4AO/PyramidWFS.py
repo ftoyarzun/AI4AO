@@ -1,3 +1,5 @@
+import warnings
+
 import torch # type: ignore[import]
 import torch.nn as nn # type: ignore[import]
 import numpy as np
@@ -10,7 +12,11 @@ class PyramidWFS(WFS):
     The four-faced pyramid mask splits the focal plane into four pupil images
     on the detector. ``WFSParams["Modulation"]`` is the modulation radius in
     lambda_c/D (0 = unmodulated); it can be changed later through the
-    ``modulation`` property, which rebuilds the mask. The mask geometry is
+    ``modulation`` property, which rebuilds the mask. The modulation is sampled
+    with about one step per lambda/D of circumference (a multiple of 4, at least
+    8), capped at ``maxModulationSteps`` (``WFSParams["MaxModulationSteps"]``,
+    default 32), with a warning when the cap lowers the count. Both are saved and
+    restored by ``SaveCalibration``/``LoadCalibration``. The mask geometry is
     learnable, so it can be calibrated to a bench: ``mainSlope`` (facet slope,
     sets the pupil separation), ``maskShifts`` (per-facet shifts, (4, 2)) and
     ``rooftop`` (edge width).
@@ -40,8 +46,8 @@ class PyramidWFS(WFS):
         self.maskShifts = nn.Parameter(torch.ones(4, 2, device=self.device, dtype=torch.float32))
         self.rooftop = nn.Parameter(torch.tensor(0, device=self.device, dtype=torch.float32))
 
+        self.maxModulationSteps = ParamsDict.get("MaxModulationSteps", 32)
         self.modulation = ParamsDict["Modulation"]
-        self.maxModulationSteps = 32
         self.prismPupilProportion = None  # set by BuildPrismMask
 
         self.BuildMask()
@@ -69,7 +75,7 @@ class PyramidWFS(WFS):
             # Size the step count for the largest radius in lambda/D across the band
             # (at the shortest wavelength). The count is an integer, so no gradient.
             max_modulation = self.modulation * float(ratio.max().detach())
-            nSteps = min(self.maxModulationSteps, max(round(6.28 * max_modulation / 4) * 4, 8))
+            nSteps = self.ModulationSteps(max_modulation)
             steps = torch.linspace(0,2*torch.pi * (1 - 1/nSteps),nSteps, device=self.device, dtype=torch.float32)
             radius = (self.modulation * self.sampling) * ratio.view(-1, 1)  # (Nwavelength, 1), pixels
             x = radius * torch.cos(steps)
@@ -80,6 +86,33 @@ class PyramidWFS(WFS):
         self.pupil_centers = self.GetPupilCenter()
         self.SetMask(phaseMask=F)
     
+    def ModulationSteps(self, max_modulation):
+        """Number of modulation steps for a radius of `max_modulation` lambda/D: about
+        one per lambda/D of circumference (2 pi r, rounded to a multiple of 4, at least
+        8), capped at maxModulationSteps. Warns when the cap lowers the count."""
+        needed = max(round(6.28 * max_modulation / 4) * 4, 8)
+        if needed > self.maxModulationSteps:
+            warnings.warn(
+                f"PyramidWFS: modulation of {max_modulation:.3g} lambda/D needs {needed} steps, "
+                f"capped at maxModulationSteps={self.maxModulationSteps}. To sample it fully, set "
+                f"wfs.maxModulationSteps = {needed} (or WFSParams['MaxModulationSteps']); the "
+                f"memory and time of a forward grow linearly with the step count.",
+                stacklevel=3)
+        return min(self.maxModulationSteps, needed)
+
+    def CalibrationConfig(self):
+        return {"modulation": self.modulation, "maxModulationSteps": self.maxModulationSteps}
+
+    def ApplyCalibrationConfig(self, config):
+        if "modulation" in config and config["modulation"] != self.modulation:
+            warnings.warn(
+                f"PyramidWFS.LoadCalibration: the calibration was made at modulation "
+                f"{config['modulation']} lambda/D; this WFS was at {self.modulation}. "
+                f"Using {config['modulation']}.", stacklevel=3)
+        # Set the private attributes: LoadCalibration rebuilds the mask once afterwards
+        self._modulation = config.get("modulation", self._modulation)
+        self._maxModulationSteps = config.get("maxModulationSteps", self._maxModulationSteps)
+
     def GetPupilCenter(self):
         sign_tensor = -torch.tensor(
             [[1.0, 1.0], [-1.0, 1.0], [-1.0, -1.0], [1.0, -1.0]], device=self.device
@@ -179,6 +212,20 @@ class PyramidWFS(WFS):
             if self.initialized:
                 self.BuildMask()
                 self.BuildReferenceIntensity()
+
+    @property
+    def maxModulationSteps(self):
+        """Largest number of modulation steps BuildMask may use; setting it rebuilds
+        the mask and the reference."""
+        return self._maxModulationSteps
+    @maxModulationSteps.setter
+    def maxModulationSteps(self, value):
+        value = int(value)
+        if value < 8 or value % 4:
+            raise ValueError(f"maxModulationSteps must be a multiple of 4 and >= 8, got {value}")
+        self._maxModulationSteps = value
+        if self.initialized:
+            self.RebuildMaskAndReference()
 
     
    

@@ -44,7 +44,7 @@ import math
 import torch  # type: ignore[import]
 from torch.utils.data import Dataset  # type: ignore[import]
 
-from .Utils import MakePupil
+from .Utils import MakePupil, band_centre
 # Re-exported so `from AI4AO.InfinitePhaseScreen import ...` can replace
 # `from AI4AO.PhaseDataset import ...` without other changes.
 from .PhaseDataset import Zernike  # noqa: F401
@@ -152,7 +152,8 @@ class InfinitePhaseScreen(Dataset):
         self.Nres = WFSParams['Nres']
         self.photonRange = WFSParams['Nphotons']
         self.RONRange = WFSParams['RON']
-        self.wavelength = WFSParams["Wavelength"]
+        # Scintillation only; a band uses its centre (see PhaseDataset)
+        self.wavelength = band_centre(WFSParams["Wavelength"])
         self.wavenumber = 2 * torch.pi / self.wavelength
 
         # Wavelength at which r0 is quoted; converts the rad^2 Kolmogorov PSD to OPD (m^2).

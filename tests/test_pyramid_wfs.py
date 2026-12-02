@@ -307,3 +307,70 @@ def test_gradients_flow_through_prism_mask(tiny_wfs_params, device):
         assert grad is not None
         assert torch.isfinite(grad).all()
         assert torch.any(grad != 0)
+
+
+# ---------------------------------------------------------------------------
+# Modulation step cap and calibration round trip (RepoReview 2026-12-01 PHY-13, PHY-3)
+# ---------------------------------------------------------------------------
+
+def test_modulation_cap_warns_and_can_be_raised(tiny_wfs_params, device):
+    # 8 lambda/D needs round(6.28 * 8 / 4) * 4 = 52 steps, above the default cap of 32
+    with pytest.warns(UserWarning, match="needs 52 steps, capped at maxModulationSteps=32"):
+        wfs = PyramidWFS(tiny_wfs_params(modulation=8.0), device)
+    assert wfs.phaseMask.shape[1] == 32
+
+    wfs.maxModulationSteps = 52   # the setter rebuilds the mask
+    assert wfs.phaseMask.shape[1] == 52
+
+
+def test_modulation_below_cap_does_not_warn(tiny_wfs_params, device):
+    import warnings
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        wfs = PyramidWFS(tiny_wfs_params(modulation=3.0), device)
+    assert wfs.phaseMask.shape[1] == 20
+
+
+def test_max_modulation_steps_params_key(tiny_wfs_params, device):
+    params = tiny_wfs_params(modulation=8.0)
+    params["MaxModulationSteps"] = 64
+    assert PyramidWFS(params, device).phaseMask.shape[1] == 52
+
+
+@pytest.mark.parametrize("value", [6, 30])
+def test_max_modulation_steps_rejects_bad_values(pyramid_wfs, value):
+    with pytest.raises(ValueError):
+        pyramid_wfs.maxModulationSteps = value
+
+
+def test_calibration_round_trip_restores_modulation(tiny_wfs_params, device, tmp_path):
+    calibrated = PyramidWFS(tiny_wfs_params(modulation=3.0), device).eval()
+    calibrated.useNoise = False
+    with torch.no_grad():
+        calibrated.mainSlope.fill_(1.5)
+    calibrated.maxModulationSteps = 24
+    path = tmp_path / "wfs.pth"
+    calibrated.SaveCalibration(str(path))
+
+    fresh = PyramidWFS(tiny_wfs_params(modulation=0.0), device).eval()
+    fresh.useNoise = False
+    with pytest.warns(UserWarning, match="calibration was made at modulation 3.0"):
+        fresh.LoadCalibration(str(path))
+
+    assert fresh.modulation == 3.0 and fresh.maxModulationSteps == 24
+    assert fresh.phaseMask.shape[1] == 20
+    opd = 1e-7 * torch.randn(2, fresh.Nres, fresh.Nres, device=device)
+    with torch.no_grad():
+        assert torch.equal(fresh(opd), calibrated(opd))
+        assert torch.equal(fresh.reference_intensity, calibrated.reference_intensity)
+
+
+def test_calibration_saved_without_config_keeps_current_modulation(tiny_wfs_params, device, tmp_path):
+    # Files saved before the optical settings were stored hold only the state_dict
+    old = PyramidWFS(tiny_wfs_params(modulation=3.0), device)
+    path = tmp_path / "old.pth"
+    torch.save({"model": old.state_dict()}, path)
+
+    fresh = PyramidWFS(tiny_wfs_params(modulation=1.0), device)
+    fresh.LoadCalibration(str(path))
+    assert fresh.modulation == 1.0

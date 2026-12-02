@@ -1,7 +1,7 @@
 import torch  # type: ignore[import]
 import torch.nn as nn  # type: ignore[import]
 
-from .Utils import MakePupil, set_frozen
+from .Utils import MakePupil, band_centre, set_frozen
 from .PhaseDataset import Zernike
 from .paths import ensure_parent
 
@@ -53,7 +53,9 @@ class DeformableMirror(nn.Module):
         self.device = device
         self.Nres =         WFSDict["Nres"]
         self.D =            WFSDict["D"]
-        self.wavelength =   WFSDict["Wavelength"]
+        # Only scales the unit-std Zernike basis into OPD (MakeZernikeM2C): a band
+        # uses its centre, the wavelength the WFS masks are designed at.
+        self.wavelength =   band_centre(WFSDict["Wavelength"])
         self.wavenumber =   2 * torch.pi / self.wavelength
 
         self.offset_to_fit_number_of_actuators = offset_to_fit_number_of_actuators
