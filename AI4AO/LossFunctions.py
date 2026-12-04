@@ -149,6 +149,16 @@ class Physics_loss(AOLoss):
     difference between the resulting simulated WFS frame and the observed
     (noisy) WFS frame.
 
+    The loss is relative: ``mean(|I_pred - I_obs|^d) / mean(|I_obs|^d)``, with
+    one mean over the whole batch. It is dimensionless and independent of the
+    frame's units and size (pupil-plane frames sum to 1, so their pixel values
+    shrink with the detector; focal-plane frames are in entrance-flux units),
+    so a weight in a ``WeightedLossSum`` means the same thing on every
+    instrument. The denominator is detached: when the WFS mask is trained, the
+    observed frame depends on the mask, and the mask must not be able to lower
+    the loss by making the frame brighter. Measurement noise in the observed
+    frame sets a floor above 0 that the noise-free model frame can't remove.
+
     Args:
         wfs (nn.Module): WFS forward model. Held by reference (not copied, and
             not registered as a submodule, so its parameters don't show up in
@@ -158,7 +168,8 @@ class Physics_loss(AOLoss):
             call (`useNoise` is restored afterwards) so the loss is
             deterministic. Note the call still refreshes the WFS's cached
             `frame_no_noise`, like any forward.
-        degree (int): Power to which the pixel-wise error is raised.
+        degree (int): Power to which the pixel-wise error (and, in the
+            normalization, the observed frame) is raised.
     """
 
     def __init__(self, wfs, degree=2):
@@ -173,12 +184,12 @@ class Physics_loss(AOLoss):
 
     def compute(self, Ze, z_estimated, pupil, residual_opd, corrected_residual_opd, wfs_frames):
         """
-        Computes the physics-based loss between the observed WFS frame and
-        the frame simulated, noise-free, from the reconstructed OPD
+        Computes the relative error between the observed WFS frame and the
+        frame simulated, noise-free, from the reconstructed OPD
         (residual_opd - corrected_residual_opd) through the WFS.
 
         Returns:
-            Tensor: Scalar loss value.
+            Tensor: Scalar loss value (dimensionless).
         """
         reconstructed_opd = residual_opd - corrected_residual_opd
         wfs = self.wfs
@@ -188,9 +199,9 @@ class Physics_loss(AOLoss):
             I_pred = wfs(reconstructed_opd, pupil)
         finally:
             wfs.useNoise = use_noise
-        return (
-            torch.mean(torch.abs(I_pred - wfs_frames) ** self.degree) * 1e6
-        )
+        error = torch.mean(torch.abs(I_pred - wfs_frames) ** self.degree)
+        scale = torch.mean(torch.abs(wfs_frames.detach()) ** self.degree)
+        return error / scale.clamp_min(torch.finfo(scale.dtype).tiny)
 
 
 

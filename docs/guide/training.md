@@ -65,7 +65,7 @@ loss = LogResidualVarianceLoss(dataset.pupil, wfs.wavelength) + 0.1 * Physics_lo
 | Loss | What it minimizes |
 |---|---|
 | `LogResidualVarianceLoss` | log of the residual phase variance after correction. Strehl-like, and the usual choice. |
-| `Physics_loss` | mismatch between the observed WFS frame and the frame predicted from the reconstruction |
+| `Physics_loss` | mismatch between the observed WFS frame and the frame predicted from the reconstruction, relative to the observed frame's energy (dimensionless, the same scale on every instrument) |
 | `RMSELoss`, `ModalMAELoss`, `Relative_Loss_Function` | error on the modal coefficients themselves |
 
 Each loss is called as

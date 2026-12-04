@@ -164,8 +164,44 @@ def test_physics_loss_matches_manual_computation():
     loss = loss_fn(None, None, pupil, residual_opd, corrected_residual_opd, wfs_frames)
 
     reconstructed_opd = residual_opd - corrected_residual_opd
-    expected = torch.mean(torch.abs(loss_fn.wfs(reconstructed_opd, pupil) - wfs_frames) ** 2) * 1e6
-    assert torch.allclose(loss, expected, atol=1e-4)
+    expected = (torch.mean(torch.abs(loss_fn.wfs(reconstructed_opd, pupil) - wfs_frames) ** 2)
+                / torch.mean(wfs_frames ** 2))
+    assert torch.allclose(loss, expected, rtol=1e-5)
+
+
+@pytest.mark.parametrize("degree", [1, 2])
+def test_physics_loss_is_independent_of_frame_scale(degree):
+    """Relative loss: scaling both frames (model and observed) by the same factor, as a
+    different detector size or flux unit would, leaves the value unchanged. The old
+    fixed *1e6 factor made the value scale as factor**degree."""
+    wfs = _FakeWFS()
+    loss_fn = Physics_loss(wfs, degree=degree)
+    residual_opd, corrected = torch.randn(2, 4, 4), torch.randn(2, 4, 4)
+    frames, pupil = torch.rand(2, 4, 4), torch.rand(2, 4, 4)
+
+    base = loss_fn(None, None, pupil, residual_opd, corrected, frames)
+    with torch.no_grad():
+        wfs.scale.fill_(1e-4)
+    scaled = loss_fn(None, None, pupil, residual_opd, corrected, frames * 1e-4)
+    assert torch.allclose(base, scaled, rtol=1e-4)
+
+
+def test_physics_loss_perfect_model_frame_is_zero_and_normalizer_detached():
+    """A model frame equal to the observed one gives 0. The normalizer is detached: the
+    gradient w.r.t. the observed frames comes from the error term alone, so it vanishes
+    when the error does (with an attached normalizer it would too here, so also check a
+    nonzero case against the detached formula)."""
+    wfs = _FakeWFS()
+    loss_fn = Physics_loss(wfs)
+    opd, pupil = torch.randn(2, 4, 4), torch.rand(2, 4, 4)
+    frames = wfs(opd, pupil).detach()
+    assert loss_fn(None, None, pupil, opd, torch.zeros_like(opd), frames).item() == pytest.approx(0.0)
+
+    observed = (frames + 0.1 * torch.rand_like(frames)).requires_grad_()
+    loss_fn(None, None, pupil, opd, torch.zeros_like(opd), observed).backward()
+    scale = observed.detach().pow(2).mean()
+    expected = 2 * (observed.detach() - frames) / observed.numel() / scale
+    assert torch.allclose(observed.grad, expected, rtol=1e-4, atol=1e-8)
 
 
 def test_weighted_loss_sum_composition():
