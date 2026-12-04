@@ -62,7 +62,7 @@ Created automatically (parent folders are made on save):
 |--------------|-----------|---------|
 | `<Instrument>/<Instrument>WFS.pth` | `Calibrate*Twin.ipynb` (`TwinCalibrator.save`) | `TrainExample*.ipynb` (`WFS.LoadCalibration`) |
 | `<Instrument>/<Instrument>DM.pth` | `Calibrate*Twin.ipynb` | `TrainExample*.ipynb` (`DeformableMirror.LoadCalibration`) |
-| `<Instrument>/<Instrument>CNN*.pth` | `TrainExample*.ipynb` (`Trainer.save_checkpoint`) | resumed by the same notebook |
+| `<Instrument>/<Instrument>CNN*.pth` | `TrainExample*.ipynb` (`Trainer.train(output=...)`, weights only) | loaded by the same notebook (skipped or continued, Ideas/28) |
 | `Tutorials/TutorialsWFS.pth`, `TutorialsDM.pth` | `basics/04_TwinCalibrationGroundTruth.ipynb` | `basics/05_TrainingAReconstructor.ipynb` |
 | `Tutorials/ReconstructorCNN.pth` | `basics/05` | `basics/05` |
 | `TwoStageAO/Stage{1,2}CNN.pth` | `Advanced/SystemDesign/TwoStageAO.ipynb` | same notebook |

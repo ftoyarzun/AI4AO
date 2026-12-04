@@ -103,7 +103,7 @@
 | GRAD-7 | ❌ open | std of the noisy gradient / noise-free gradient (norm metric): 0.44 / 0.04 / 0.00 at 1e3 / 1e5 / 1e7 photons |
 | GRAD-8 | ❌ open, now documented | MTF `diameters.grad` is None (`ZernikeWFS.py:69,139`); `DotOcculter`'s tanh edge is the template for a fix |
 | GRAD-9 | ❌ open | `PyramidWFS.py:89`, `ZernikeWFS.py:105,143` |
-| GRAD-10 / ARCH-15 | ❌ open | `z_inv` (`Trainer.py:377`) is 14.6% stale after a 5° rotation; graph in train mode; `_linear_ready` never reset; `draw_step` leaves the last batch's photons and RON on the WFS |
+| ~~GRAD-10 / ARCH-15~~ | ✅ fixed (12-02) | ~~`z_inv` (`Trainer.py:377`) is 14.6% stale after a 5° rotation; graph in train mode; `_linear_ready` never reset; `draw_step` leaves the last batch's photons and RON on the WFS~~ `z_inv` is built under `no_grad`; `Trainer.refresh()` (called by `train_many`, `evaluate_many`, `evaluate`) recomputes it from the current DM and makes the linear reconstructor rebuild (`Ideas/28`). `draw_step`'s photons/RON left on the WFS: unchanged |
 | GRAD-11 | ❌ open, OBVIOUS | `LossFunctions.py:137`: degree 3 NaN, degree 1 signed (0.400 vs 0.460); NaN gradient at z == Ze (deg 2, RMSE `:305`); LogResVar `:294` gives −inf |
 | GRAD-12 | ◐ partial | train-mode forward rebuilds a `SetMask` Pyramid mask (Δ 5.2e-3) |
 | ~~GRAD-13~~ | ✅ fixed (12-02) | ~~`train()` builds the reference with a graph (`TorchPropagator.py:1146-1148`); a `GetReconstructedOPD` loop crashes at step 1 for Pyramid / Zernike FFT / MTF; FocalPlaneWFS and coronagraphs also carry the graph~~ every train-mode forward rebuilds the reference on its own graph; a 3-step learned-mask loop runs for Pyramid, Zernike FFT and MTF (tested) |
@@ -114,11 +114,11 @@
 | GRAD-18 | ❌ open | "whole chain" (`Trainer.py:315`, `training.md:6`); FD vs autograd 0.16–0.58 at cli 2–6 |
 | GRAD-19 | ❌ open | max ∂/∂OPD 1.5e12 at 100 photons (`TorchPropagator.py:968-969`); FD fails at the Pyramid default-init ties (maskShifts 0.39, rooftop 1.98) |
 | REPRO-1 | ✅ fixed | no NumPy RNG in the data path |
-| REPRO-2 | ◐ unchanged | `save_checkpoint` (`Trainer.py:869-879`) has no `.prev`; see REPRO-22 |
+| ~~REPRO-2~~ | ✅ fixed (12-02) | ~~`save_checkpoint` (`Trainer.py:869-879`) has no `.prev`; see REPRO-22~~ `save_checkpoint` removed; `save_reconstructor` writes the weights through a temp file and `os.replace`; by decision there is no `.prev` (`Ideas/28`) |
 | REPRO-3 | ❌ open | no pins or lockfile; `torch>=2.1` floor untested |
 | REPRO-4/5/7 | **[PENDING phase 2]** | re-evaluation of the instrument CNNs and comparison arms |
-| REPRO-6 | ❌ open | 8 comparison notebooks + BestCNN: hybrid vs `metrics` differ by −3…+20 nm (ELU 185.93/183.68, ReLU 515.44/526.99, BestCNN 176.31/174.67) |
-| REPRO-8 | ❌ open | DRY_RUN fails at cell 19 (`NameError: DM_SHM`); save path = load path; the saved optimizer state is empty (22.9 → 7.6 MB); `ref_opd` not saved |
+| ~~REPRO-6~~ | ✅ fixed (12-02) | ~~8 comparison notebooks + BestCNN: hybrid vs `metrics` differ by −3…+20 nm (ELU 185.93/183.68, ReLU 515.44/526.99, BestCNN 176.31/174.67)~~ the 7 comparison notebooks and BestCNN use `evaluate_many` (5 seeds, linear/oracle references) (`Ideas/28`); their recorded numbers need a re-run |
+| ~~REPRO-8~~ | ✅ fixed (12-02) | ~~DRY_RUN fails at cell 19 (`NameError: DM_SHM`); save path = load path; the saved optimizer state is empty (22.9 → 7.6 MB); `ref_opd` not saved~~ RamaBench loads `RamaCNN.pth` strictly and saves to `RamaCNN_bench.pth` (weights only, not in DRY_RUN); cells 19/20 guarded by `if not DRY_RUN`; checkpoints no longer store optimizer state; `ref_opd` is still not saved (`Ideas/28`) |
 | ~~REPRO-9~~ | ✅ fixed (12-02) | ~~now cell 34 `KeyError: 'phase'` (REPRO-20 fixed 12-02, so it is no longer masked)~~ the last cell reads `batch["opd"]`, names its OPDs `opd_*` and reports nm RMS (it printed OPD variances as rad²); the notebook runs end to end |
 | REPRO-10 | ❌ open | `groups=` still commented; `[40,40,11,11]` vs `[320,40,11,11]` |
 | REPRO-11 | ❌ open | Papyrus is missing 8 keys; DualSensorFusion/TwoStageAO lack `Wavelength`; `Extract_pupils` never read |
@@ -134,8 +134,8 @@
 | ARCH-11 | ❌ worse | `Utils.py` 1328 lines; ~125 commented lines (560–830); the dead `__main__` string still uses `batch["phase"]` |
 | ARCH-12 | ❌ open | README/CLAUDE.md call the live MaskGeneration/PhaseEstimators legacy |
 | ARCH-13 | ❌ open | DM prints 4× per two train/eval switches (`DeformableMirror.py:138`) |
-| ARCH-16 | ❌ open ✔ | `Stage(5,10).steps == 0` writes `output`; `skip_trained` then reports "already trained" |
-| ARCH-17 | ❌ open, OBVIOUS | `evaluate_many(seeds=())` gives a NaN table |
+| ~~ARCH-16~~ | ✅ fixed (12-02) | ~~`Stage(5,10).steps == 0` writes `output`; `skip_trained` then reports "already trained"~~ a `Stage` with `steps < 1` raises before anything is written |
+| ~~ARCH-17~~ | ✅ fixed (12-02) | ~~`evaluate_many(seeds=())` gives a NaN table~~ `evaluate_many(seeds=())` raises |
 | ARCH-18 | ❌ open | `Utils.py:613-625` reuses `gca()` → TEST-8c |
 | ARCH-19 | ❌ open | no `.prev` in `save_checkpoint`; bare `except` in 4 notebooks (+ CalibrateExampleRamaTwin) |
 | ARCH-20 | ❌ open | cli ≥ 1 WFS noise drawn from the global RNG in run order (`Trainer.py:434-440`) |
@@ -303,7 +303,7 @@ Effort: S < ½ day, M ≈ 1–3 days, L > 3 days. Order: severity, then category
 - Batch keys omit `L0` and `level_of_correction`.
 - "Modal-weighted loss" doesn't exist.
 
-**REPRO-22: 7 comparison notebooks plus BestCNN retrain and overwrite their stored checkpoints on every re-run.** Repro · S
+~~**REPRO-22: 7 comparison notebooks plus BestCNN retrain and overwrite their stored checkpoints on every re-run.**~~ ✅ fixed (12-02): one `train_many(..., skip_trained=SKIP_TRAINED)` per notebook, a finished output is loaded and skipped (`Ideas/28`). Repro · S
 - **Pattern:** `load_checkpoint` → `train` → `save_checkpoint` to the same path, with no `.prev`.
 - **Evidence (smoke, 22 steps):**
 
@@ -385,7 +385,7 @@ Effort: S < ½ day, M ≈ 1–3 days, L > 3 days. Order: severity, then category
   - 4 bare `except`; 8 `torch.load` without `weights_only`.
   - BestCNN `N_SEEDS=1` prints `± nan`.
 - **REPRO-23:** basics/04 claims recovery to "a fraction of a percent"; measured −2.0 … −9.0%. mainSlope × maskShifts is degenerate (only the product is constrained: 1.526 vs 1.526). The save-path text doesn't match the code.
-- **REPRO-24:** `Trainer.py:564` prints "training from scratch" right after `load_checkpoint` (seen in 7 notebooks).
+- ~~**REPRO-24:**~~ ✅ fixed (12-02): `train(init=...)` loads inside the call that prints. ~~`Trainer.py:564` prints "training from scratch" right after `load_checkpoint` (seen in 7 notebooks).~~
 - **REPRO-25 (tooling):** run-notebook forces `MPLBACKEND=Agg`, so executed copies have no figures. Fix: `module://matplotlib_inline.backend_inline`.
 - **REPRO-13/14:** absolute personal paths; `torch.load` without `weights_only` at `TorchPropagator.py:1123`, `DeformableMirror.py:334`, `Trainer.py:124`. On torch 2.13 the default is safe; under the declared floor (≥2.1) it is not.
 - **REPRO-2, 3, 11:** open (§2).

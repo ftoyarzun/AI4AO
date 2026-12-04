@@ -98,11 +98,21 @@ report = trainer.train_many(runs, stages, seed=0)
 print(list(report.runs), [len(l) for l in report.runs["baseline"].loss])
 ```
 
-`report.plot_losses()` draws one panel per stage. The final weights go to each run's
-`output`, and an existing file there is first renamed to `<name>.prev.pth`. Pass
-`init=path` to a `TrainingRun` to start from saved weights, and
-`skip_trained=True` to `train_many` to load runs that are already trained instead of
-retraining them.
+`report.plot_losses()` draws one panel per stage. Each run's final weights (its
+`state_dict`, nothing else) go to its `output` after the last stage, overwriting the
+file; nothing is written if training is interrupted. What a run starts from:
+
+- `skip_trained=True` and `output` exists: the run is loaded from `output` and not
+  trained. Only the output decides, so re-running a notebook skips finished runs.
+- otherwise, `init=path` and the file exists: the run loads it and continues from it,
+  with fresh recipes (`init == output` continues in place).
+- otherwise (no `init`, or an `init` that doesn't exist, which is printed): the run
+  trains from the model's current in-memory weights, so a second `train_many` call on
+  the same model continues where the first stopped.
+
+Weights that don't fit the model raise, naming the keys that differ. Every run prints a
+line saying which case applied. Outside `train_many`, `save_reconstructor(model, path)`
+and `load_reconstructor(model, path)` write and read the same files.
 
 ## Evaluating: `evaluate_many`
 
@@ -130,19 +140,18 @@ table format is what matters here. For real comparisons, use the default five se
 ## Single-network wrappers
 
 For a single network, `train()` and `evaluate()` are thin wrappers over the same loops.
-The trainer then holds the network and its optimizer.
+The trainer then holds the network; `train()` takes a `recipe` and the same `init`,
+`output` and `skip_trained` as a `TrainingRun`.
 
 ```python
 net = small_cnn()
-optimizer = torch.optim.AdamW(net.parameters(), lr=3e-4)
-single = Trainer(wfs, preprocess, dm, M2C, phaseReconstructor=net, dataset=dataset,
-                 loss=loss, optimizer=optimizer)
+single = Trainer(wfs, preprocess, dm, M2C, phaseReconstructor=net, dataset=dataset, loss=loss)
 
-loss_history, ideal_history = single.train(training_steps=10, closed_loop_iterations=1)
+loss_history, ideal_history = single.train(training_steps=10, closed_loop_iterations=1,
+                                           recipe=Recipe(lr=3e-4, schedule="constant"),
+                                           output=out_dir / "single.pth", skip_trained=True)
 result = single.evaluate(n_steps=20)
 print(result.opd.shape, round(result.metrics["nm_rms"]))   # trajectories are (n_steps, B, ...)
-
-single.save_checkpoint(out_dir / "single.pth")
 ```
 
 ## Without training: gradient-descent reconstruction

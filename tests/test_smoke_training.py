@@ -11,7 +11,7 @@ import torch.nn as nn
 
 from AI4AO.FramePreprocess import FramePreprocess
 from AI4AO.LossFunctions import LogResidualVarianceLoss
-from AI4AO.Trainer import Trainer
+from AI4AO.Trainer import Recipe, Trainer
 
 
 class _TinyReconstructor(nn.Module):
@@ -42,8 +42,6 @@ def test_trainer_train_and_evaluate_end_to_end(pyramid_wfs, deformable_mirror, p
     initial_weight = reconstructor.net.weight.detach().clone()
 
     loss = LogResidualVarianceLoss(phase_dataset.pupil, phase_dataset.wavelength)
-    optimizer = torch.optim.Adam(reconstructor.parameters(), lr=1e-2)
-
     trainer = Trainer(
         wfs=pyramid_wfs,
         framePreprocessor=frame_preprocessor,
@@ -52,10 +50,10 @@ def test_trainer_train_and_evaluate_end_to_end(pyramid_wfs, deformable_mirror, p
         phaseReconstructor=reconstructor,
         dataset=phase_dataset,
         loss=loss,
-        optimizer=optimizer,
     )
 
-    loss_tracker, loss_tracker_ideal = trainer.train(training_steps=2, closed_loop_iterations=1)
+    loss_tracker, loss_tracker_ideal = trainer.train(training_steps=2, closed_loop_iterations=1,
+                                                     recipe=Recipe(lr=1e-2, schedule="constant"))
 
     assert loss_tracker.shape == (2,)
     assert loss_tracker_ideal.shape == (2,)
@@ -106,9 +104,9 @@ def test_trainer_with_a_focal_plane_sensor(deformable_mirror, phase_dataset, tin
         wfs=sensor, framePreprocessor=frame_preprocessor, dm=deformable_mirror, M2C=M2C,
         phaseReconstructor=reconstructor, dataset=phase_dataset,
         loss=LogResidualVarianceLoss(phase_dataset.pupil, phase_dataset.wavelength),
-        optimizer=torch.optim.Adam(reconstructor.parameters(), lr=1e-2),
     )
-    loss_tracker, _ = trainer.train(training_steps=2, closed_loop_iterations=1)
+    loss_tracker, _ = trainer.train(training_steps=2, closed_loop_iterations=1,
+                                    recipe=Recipe(lr=1e-2, schedule="constant"))
     assert torch.isfinite(loss_tracker).all()
     assert not torch.allclose(reconstructor.net.weight, initial_weight)
 

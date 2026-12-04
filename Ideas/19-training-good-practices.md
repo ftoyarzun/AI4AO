@@ -25,6 +25,16 @@ trained. Only three cases raise: a missing `init`, an `init` that doesn't fit th
 and a skip target that doesn't fit. `RunHistory.resumed` became `skipped`. The
 loop-delay decision is still open. Raw data: `prototyping/SearchingForABetterCNN/results/`.*
 
+*2026-12-02: checkpoints, inits and re-runs were redesigned and implemented in
+`Ideas/28-checkpoints-and-continued-training.md`, which replaces the init/output/skip_trained
+rules above. Now only an existing `output` makes `skip_trained` skip (whatever the `init`);
+a missing `init` falls back to the current weights; files hold the weights only; there is
+no `.prev`; `train()` takes a `Recipe` and the same `init`/`output`/`skip_trained`; and the
+legacy optimizer mode and `save_checkpoint`/`load_checkpoint` are gone. Rollout step 5: every
+comparison notebook and `BestCNN.ipynb` now use `train_many`/`evaluate_many` (smoke-tested),
+still with the old constant-lr recipe. Switching BestCNN to `RECOMMENDED_RECIPE`, and the
+full re-runs, remain. Step 6 has not started.*
+
 ## Summary
 
 On the CNN-comparison instrument (Pyramid at 700 nm, 190 modes, batch 16), one change of

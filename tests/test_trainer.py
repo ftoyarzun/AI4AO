@@ -1,9 +1,7 @@
-"""Tests for AI4AO.Trainer, isolating the two cheap/self-contained pieces:
-the z_inv pseudo-inverse identity computed in __init__ (needs only a dm+M2C,
-no WFS/dataset/reconstructor), and the checkpoint save/load round trip
-(touches only phaseReconstructor/optimizer)."""
+"""Tests for AI4AO.Trainer: the z_inv identity, the weights-only checkpoint helpers
+(save_reconstructor/load_reconstructor), bit-identity of train/evaluate against frozen
+copies of the old loops, train_many's run rules (Ideas/28) and evaluate_many."""
 import copy
-from dataclasses import asdict
 from types import SimpleNamespace
 
 import numpy as np
@@ -19,9 +17,10 @@ from AI4AO.Trainer import (
     load_reconstructor,
     make_optimizer,
     make_scheduler,
+    save_reconstructor,
 )
 from AI4AO.FocalPlaneWFS import FocalPlaneWFS
-from AI4AO.Utils import seed_everything
+from AI4AO.Utils import fused_optimizer_supported, seed_everything
 
 # Field of view (lambda/D) of the PSF Strehl metric in these tests. The Trainer's default, 20,
 # exceeds the PSF frame of the Nres = 12 test twin (12 lambda/D), which the camera refuses.
@@ -35,22 +34,16 @@ class _StubWFS:
         self.device = device
 
 
-def _build_minimal_trainer(deformable_mirror, device, reconstructor=None, optimizer=None):
+def _build_minimal_trainer(deformable_mirror, device):
     total_act = int(deformable_mirror.totalAct.item())
     M2C = torch.eye(total_act, device=device)
-    if reconstructor is None:
-        reconstructor = nn.Linear(4, 4)
-    if optimizer is None:
-        optimizer = torch.optim.SGD(reconstructor.parameters(), lr=0.1)
     trainer = Trainer(
         wfs=_StubWFS(device),
         framePreprocessor=None,
         dm=deformable_mirror,
         M2C=M2C,
-        phaseReconstructor=reconstructor,
+        phaseReconstructor=nn.Linear(4, 4),
         dataset=object(),  # never touched by these tests; Trainer only requires one
-        loss=None,
-        optimizer=optimizer,
     )
     return trainer, M2C, total_act
 
@@ -63,44 +56,66 @@ def test_z_inv_is_pseudo_inverse_of_dm_basis(deformable_mirror, device):
 
     assert trainer.z_inv.shape == (deformable_mirror.Nres * deformable_mirror.Nres, total_act)
     assert torch.allclose(identity_check, torch.eye(total_act, device=device), atol=1e-3)
+    assert trainer.z_inv.grad_fn is None          # built without a graph (GRAD-10)
 
 
-def test_save_and_load_checkpoint_round_trip(deformable_mirror, device, tmp_path):
-    reconstructor = nn.Linear(4, 4)
-    optimizer = torch.optim.Adam(reconstructor.parameters(), lr=0.1)
-    trainer, _, _ = _build_minimal_trainer(deformable_mirror, device, reconstructor, optimizer)
+# ---------------------------------------------------------------------------
+# save_reconstructor / load_reconstructor (weights only)
+# ---------------------------------------------------------------------------
 
-    x = torch.randn(2, 4)
-    reconstructor(x).sum().backward()
-    optimizer.step()  # populate Adam's per-parameter state
-
-    path = tmp_path / "ckpt.pth"
-    trainer.save_checkpoint(str(path), step=42)
-
-    original_weight = reconstructor.weight.detach().clone()
-    original_exp_avg = optimizer.state_dict()["state"][0]["exp_avg"].clone()
-
-    with torch.no_grad():
-        reconstructor.weight.add_(1.0)
-    optimizer.state[reconstructor.weight]["exp_avg"].add_(1.0)
-
-    result = trainer.load_checkpoint(str(path))
-
-    # `load_checkpoint`'s docstring promises returning the full checkpoint
-    # dict on success, but its success path has no `return` statement, so it
-    # currently falls through and returns None even though the load worked
-    # (weights/optimizer state below ARE correctly restored, since
-    # load_state_dict runs before the function implicitly returns). This
-    # documents today's actual behavior rather than the docstring's claim.
-    assert result is None
-    assert torch.allclose(reconstructor.weight, original_weight)
-    assert torch.allclose(optimizer.state_dict()["state"][0]["exp_avg"], original_exp_avg)
+def _seeded_linear(seed, n_in=4, n_out=3):
+    torch.manual_seed(seed)
+    return nn.Linear(n_in, n_out)
 
 
-def test_load_checkpoint_missing_path_returns_none(deformable_mirror, device, tmp_path):
-    trainer, _, _ = _build_minimal_trainer(deformable_mirror, device)
-    result = trainer.load_checkpoint(str(tmp_path / "does_not_exist.pth"))
-    assert result is None
+def test_save_reconstructor_writes_a_plain_state_dict_and_overwrites(tmp_path):
+    path = tmp_path / "sub" / "net.pth"
+    first = _seeded_linear(0)
+    save_reconstructor(first, path)                       # creates the parent folder
+    stored = torch.load(path, weights_only=True)
+    assert set(stored) == {"weight", "bias"}
+    assert all(torch.equal(stored[k], v) for k, v in first.state_dict().items())
+
+    second = _seeded_linear(1)
+    save_reconstructor(second, path)                      # overwrites, keeps nothing else
+    assert sorted(p.name for p in path.parent.iterdir()) == ["net.pth"]
+    probe = _seeded_linear(2)
+    load_reconstructor(probe, path)
+    assert all(torch.equal(probe.state_dict()[k], v) for k, v in second.state_dict().items())
+
+
+def test_load_reconstructor_reads_legacy_checkpoint_dicts(tmp_path):
+    source = _seeded_linear(0)
+    path = tmp_path / "legacy.pth"
+    # the format of the removed Trainer.save_checkpoint and of train_many before Ideas/28
+    torch.save({"phase_reconstructor_state_dict": source.state_dict(), "optimizer_state_dict": None,
+                "stages": [{"frames": 4, "closed_loop_iterations": 1}], "seed": 0}, path)
+    probe = _seeded_linear(1)
+    assert load_reconstructor(probe, path) is None
+    assert all(torch.equal(probe.state_dict()[k], v) for k, v in source.state_dict().items())
+
+
+def test_load_reconstructor_errors(tmp_path):
+    probe = _seeded_linear(0)
+    with pytest.raises(FileNotFoundError):
+        load_reconstructor(probe, tmp_path / "missing.pth")
+
+    other_format = tmp_path / "other.pth"
+    torch.save({"model": {"weight": torch.zeros(3, 4)}, "config": 1}, other_format)
+    with pytest.raises(ValueError, match="no reconstructor weights"):
+        load_reconstructor(probe, other_format)
+
+    # weights that don't fit: every kind of problem is named, and the model is untouched
+    before = {k: v.clone() for k, v in probe.state_dict().items()}
+    mismatched = tmp_path / "mismatched.pth"
+    torch.save({"weight": torch.zeros(5, 4), "extra": torch.zeros(1)}, mismatched)
+    with pytest.raises(RuntimeError) as info:
+        load_reconstructor(probe, mismatched)
+    message = str(info.value)
+    assert "don't fit Linear" in message
+    assert "missing: bias" in message and "unexpected: extra" in message
+    assert "weight (5, 4) vs (3, 4)" in message
+    assert all(torch.equal(probe.state_dict()[k], v) for k, v in before.items())
 
 
 # ---------------------------------------------------------------------------
@@ -148,9 +163,9 @@ def noisy_twin(tiny_wfs_params, tiny_atmos_params, tiny_loop_params, tiny_dm_par
                            make_model=make_model, device=device)
 
 
-def _trainer(twin, model=None, optimizer=None, loss="default"):
+def _trainer(twin, model=None, loss="default"):
     return Trainer(twin.wfs, twin.fp, twin.dm, twin.M2C, model, twin.dataset,
-                   twin.loss if loss == "default" else loss, optimizer)
+                   twin.loss if loss == "default" else loss)
 
 
 # ---------------------------------------------------------------------------
@@ -310,13 +325,17 @@ def test_train_is_bit_identical_to_frozen_reference(noisy_twin, closed_loop_iter
     steps = 4 * closed_loop_iterations
     model_ref = noisy_twin.make_model()
     model_new = copy.deepcopy(model_ref)
-    trainer_ref = _trainer(noisy_twin, model_ref, torch.optim.Adam(model_ref.parameters(), lr=1e-3))
-    trainer_new = _trainer(noisy_twin, model_new, torch.optim.Adam(model_new.parameters(), lr=1e-3))
+    trainer_ref = _trainer(noisy_twin, model_ref)
+    trainer_new = _trainer(noisy_twin, model_new)
+    # the reference reads self.optimizer: the AdamW that Recipe(lr, "constant") builds
+    trainer_ref.optimizer = torch.optim.AdamW(model_ref.parameters(), lr=1e-3, weight_decay=0.01,
+                                              fused=fused_optimizer_supported(noisy_twin.device))
 
     seed_everything(5)
     ref_loss, ref_ideal = _reference_train(trainer_ref, steps, closed_loop_iterations)
     seed_everything(5)
-    new_loss, new_ideal = trainer_new.train(steps, closed_loop_iterations, delay=2)   # the old fixed delay
+    new_loss, new_ideal = trainer_new.train(steps, closed_loop_iterations, delay=2,   # the old fixed delay
+                                            recipe=Recipe(lr=1e-3, schedule="constant"))
 
     assert torch.isfinite(ref_loss).all()
     assert torch.equal(new_loss, ref_loss)
@@ -325,17 +344,19 @@ def test_train_is_bit_identical_to_frozen_reference(noisy_twin, closed_loop_iter
         assert torch.equal(p, q)
 
 
-def test_train_with_fewer_frames_than_iterations_takes_no_step(noisy_twin):
+def test_a_stage_with_no_optimizer_step_raises_before_writing(noisy_twin, tmp_path):
+    """ARCH-16: Stage(2, 3) has 0 steps; it used to write `output` anyway."""
     model = noisy_twin.make_model()
     before = [p.detach().clone() for p in model.parameters()]
-    loss, ideal = _trainer(noisy_twin, model, torch.optim.Adam(model.parameters())).train(2, 3)
-    assert loss.shape == ideal.shape == (0,)
+    with pytest.raises(ValueError, match="no optimizer step"):
+        _trainer(noisy_twin, model).train(2, 3, output=tmp_path / "a.pth")
+    assert not (tmp_path / "a.pth").exists()
     assert all(torch.equal(p, q) for p, q in zip(model.parameters(), before))
 
 
 def test_evaluate_with_old_window_is_bit_identical_to_frozen_reference(noisy_twin):
     model = noisy_twin.make_model()
-    trainer = _trainer(noisy_twin, model, torch.optim.Adam(model.parameters()))
+    trainer = _trainer(noisy_twin, model)
 
     seed_everything(9)
     ref = _reference_evaluate(trainer, n_steps=10)
@@ -377,9 +398,7 @@ def test_one_run_train_many_equals_train_with_recipe(noisy_twin):
                                              [Stage(6, 1)], seed=3)
     assert torch.equal(loss, report.runs["x"].loss[0])
     assert torch.isfinite(ideal).all()
-    # train(recipe=...) replaces the trainer's optimizer with the fresh one
-    assert trainer.optimizer is trainer.last_report.runs["model"].optimizer
-    assert len(trainer.optimizer.param_groups) == 2
+    assert trainer.last_report.runs["model"].lr[0].shape == (6, 2)
     # lr history: the lr each step used, one column per group (base, then stem at 5x)
     lr = report.runs["x"].lr[0]
     assert lr.shape == (6, 2)
@@ -392,10 +411,8 @@ def test_train_many_validation_errors(noisy_twin, tmp_path):
     trainer = _trainer(noisy_twin)
     stages = [Stage(2, 1), Stage(2, 2)]
     m = noisy_twin.make_model()
-    opt = torch.optim.SGD(m.parameters(), lr=0.1)
 
     cases = [
-        ([TrainingRun("a", m, recipes=Recipe(), optimizer=opt)], "not both"),
         ([TrainingRun("a", m, recipes=[Recipe()])], "1 recipes for 2 stages"),
         ([TrainingRun("a", m, recipes=Recipe(group_lr_factors={"nope": 2.0}))], "'nope'"),
         ([TrainingRun("a", m), TrainingRun("a", copy.deepcopy(m))], "duplicate run names"),
@@ -405,9 +422,9 @@ def test_train_many_validation_errors(noisy_twin, tmp_path):
     for runs, message in cases:
         with pytest.raises(ValueError, match=message):
             trainer.train_many(runs, stages)
-    # an init that doesn't exist raises before anything is loaded or trained
-    with pytest.raises(FileNotFoundError, match="missing.pth"):
-        trainer.train_many([TrainingRun("a", m, init=tmp_path / "missing.pth")], stages)
+    # a stage with no optimizer step (ARCH-16)
+    with pytest.raises(ValueError, match="no optimizer step"):
+        trainer.train_many([TrainingRun("a", m)], [Stage(5, 10)])
     # an unknown group in the default recipe is caught too
     with pytest.raises(ValueError, match="'nope'"):
         trainer.train_many([TrainingRun("a", m)], stages,
@@ -420,10 +437,8 @@ def test_train_many_validation_errors(noisy_twin, tmp_path):
 def test_optional_constructor_arguments(noisy_twin):
     trainer = Trainer(noisy_twin.wfs, noisy_twin.fp, noisy_twin.dm, noisy_twin.M2C,
                       dataset=noisy_twin.dataset, loss=noisy_twin.loss)
-    assert trainer.phaseReconstructor is None and trainer.optimizer is None
-    for call in (lambda: trainer.train(2, 1), lambda: trainer.evaluate(n_steps=2, psf_fov=PSF_FOV),
-                 lambda: trainer.save_checkpoint("unused.pth"),
-                 lambda: trainer.load_checkpoint("unused.pth")):
+    assert trainer.phaseReconstructor is None
+    for call in (lambda: trainer.train(2, 1), lambda: trainer.evaluate(n_steps=2, psf_fov=PSF_FOV)):
         with pytest.raises(ValueError, match="phaseReconstructor"):
             call()
     # evaluate_many works on a trainer with no reconstructor of its own
@@ -433,16 +448,12 @@ def test_optional_constructor_arguments(noisy_twin):
 
     # positional construction is unchanged
     model = noisy_twin.make_model()
-    opt = torch.optim.SGD(model.parameters(), lr=0.1)
     positional = Trainer(noisy_twin.wfs, noisy_twin.fp, noisy_twin.dm, noisy_twin.M2C, model,
-                         noisy_twin.dataset, noisy_twin.loss, opt)
-    assert (positional.phaseReconstructor, positional.loss, positional.optimizer) == (model, noisy_twin.loss, opt)
+                         noisy_twin.dataset, noisy_twin.loss)
+    assert (positional.phaseReconstructor, positional.loss) == (model, noisy_twin.loss)
 
     with pytest.raises(TypeError, match="dataset"):
         Trainer(noisy_twin.wfs, noisy_twin.fp, noisy_twin.dm, noisy_twin.M2C, model)
-    # train() needs either an optimizer or a recipe
-    with pytest.raises(ValueError, match="optimizer"):
-        _trainer(noisy_twin, model).train(2, 1)
 
 
 # ---------------------------------------------------------------------------
@@ -608,6 +619,8 @@ def test_evaluate_many_single_seed_has_no_error_bar(noisy_twin):
     assert "nan" not in table.lower()
     with pytest.raises(ValueError, match="baseline"):
         trainer.evaluate_many({"a": model}, seeds=[0], n_steps=2, baseline="b")
+    with pytest.raises(ValueError, match="at least one seed"):       # ARCH-17
+        trainer.evaluate_many({"a": model}, seeds=(), n_steps=2)
 
 
 # ---------------------------------------------------------------------------
@@ -655,115 +668,175 @@ def test_output_written_once_after_last_stage(noisy_twin, tmp_path):
     _trainer(noisy_twin, loss=None).train_many(
         [TrainingRun("a", model, recipes=_RECIPE, loss=loss, output=path)], _STAGES, seed=0)
     assert seen and not any(seen)
-    assert sorted(p.name for p in path.parent.iterdir()) == ["a.pth"]   # no .tmp, no .prev
-
-    # load_reconstructor round-trips the weights and returns what was stored
+    assert sorted(p.name for p in path.parent.iterdir()) == ["a.pth"]   # no .tmp
+    stored = torch.load(path, weights_only=True)                         # weights only
+    assert stored.keys() == model.state_dict().keys()
     other = noisy_twin.make_model(seed=2)
-    checkpoint = load_reconstructor(other, path)
+    load_reconstructor(other, path)
     assert _same_weights(other, _weights(model))
-    assert checkpoint["recipes"] == [asdict(_RECIPE)] * 2
-    assert checkpoint["stages"] == [asdict(s) for s in _STAGES]
-    # delay=None resolves to the dataset's LoopParams["delayFrames"] (1 in conftest)
-    assert (checkpoint["delay"], checkpoint["seed"], checkpoint["init"]) == (1, 0, None)
-    assert [len(t) for t in checkpoint["loss_history"]] == [3, 2]
-    assert checkpoint["optimizer_state_dict"] is not None
-    with pytest.raises(FileNotFoundError):
-        load_reconstructor(other, tmp_path / "missing.pth")
-    # Trainer.load_checkpoint reads train_many's files too
-    t = _trainer(noisy_twin, noisy_twin.make_model(seed=3), None)
-    t.load_checkpoint(path)
-    assert _same_weights(t.phaseReconstructor, _weights(model))
+
+
+_RULE_STAGES = [Stage(2, 1)]
+_FROZEN = Recipe(lr=0.0, schedule="constant")   # lr = 0: a run ends with the weights it started from
 
 
 @pytest.mark.slow
-def test_skip_trained_loads_existing_output_and_does_not_train(noisy_twin, tmp_path):
-    path = tmp_path / "a.pth"
-    trainer = _trainer(noisy_twin)
-    first = noisy_twin.make_model()
-    trainer.train_many([_run(noisy_twin, "a", first, output=path)], _STAGES, seed=0)
-    mtime = path.stat().st_mtime_ns
+@pytest.mark.parametrize("init", ["exists", "missing", None])
+@pytest.mark.parametrize("output_exists", [True, False])
+@pytest.mark.parametrize("skip_trained", [True, False])
+def test_run_rules(noisy_twin, tmp_path, capsys, skip_trained, output_exists, init):
+    """Ideas/28's table: only an existing output with skip_trained skips; otherwise an
+    existing init is loaded, and a missing or absent init trains the current weights."""
+    output, init_path = tmp_path / "out.pth", tmp_path / "init.pth"
+    out_model, init_model = noisy_twin.make_model(seed=1), noisy_twin.make_model(seed=2)
+    if output_exists:
+        save_reconstructor(out_model, output)
+    if init == "exists":
+        save_reconstructor(init_model, init_path)
+    model = noisy_twin.make_model(seed=3)
+    current = _weights(model)
 
-    fresh = noisy_twin.make_model(seed=1)
-    runs = [_run(noisy_twin, "a", fresh, output=path, track_ideal=True),
-            _run(noisy_twin, "b", noisy_twin.make_model(seed=2), output=tmp_path / "b.pth")]
-    report = trainer.train_many(runs, _STAGES, skip_trained=True)
+    run = _run(noisy_twin, "a", model, recipes=_FROZEN, output=output,
+               init=None if init is None else init_path)
+    report = _trainer(noisy_twin).train_many([run], _RULE_STAGES, skip_trained=skip_trained)
+    line = capsys.readouterr().out.splitlines()[0]
 
-    a, b = report.runs["a"], report.runs["b"]
-    assert a.skipped and a.optimizer is None
-    assert [len(t) for t in a.loss] == [3, 2]
-    assert all(torch.isnan(t).all() for t in a.loss + a.loss_ideal)
-    assert _same_weights(fresh, _weights(first))
-    assert path.stat().st_mtime_ns == mtime and not (tmp_path / "a.prev.pth").exists()
-    # the run without an output yet trains
-    assert not b.skipped and torch.isfinite(b.loss[0]).all() and (tmp_path / "b.pth").exists()
+    skipped = skip_trained and output_exists
+    assert report.runs["a"].skipped == skipped
+    if skipped:
+        expected = _weights(out_model)
+        assert line == f"a: already trained, loaded from {output}"
+        assert torch.isnan(report.runs["a"].loss[0]).all()
+    else:
+        expected = _weights(init_model) if init == "exists" else current
+        start = {"exists": f"a: continuing from {init_path}",
+                 "missing": f"a: init {init_path} not found, training from the current weights",
+                 None: "a: training from the current weights (no init)"}[init]
+        assert line == f"{start}, final weights to {output}"
+        assert torch.isfinite(report.runs["a"].loss[0]).all()
+    assert _same_weights(model, expected)
+    probe = noisy_twin.make_model(seed=4)
+    load_reconstructor(probe, output)                 # the output holds the final weights
+    assert _same_weights(probe, expected)
+    assert sorted(p.name for p in tmp_path.iterdir()) == sorted(
+        ["out.pth"] + (["init.pth"] if init == "exists" else []))
 
 
 @pytest.mark.slow
-def test_retraining_overwrites_and_keeps_the_previous_version(noisy_twin, tmp_path):
+def test_weights_that_dont_fit_raise(noisy_twin, tmp_path):
     path = tmp_path / "a.pth"
+    save_reconstructor(noisy_twin.make_model(), path)
     trainer = _trainer(noisy_twin)
-    first = noisy_twin.make_model()
-    trainer.train_many([_run(noisy_twin, "a", first, output=path)], _STAGES, seed=0)
-    first_weights = _weights(first)
-
-    second = noisy_twin.make_model(seed=1)
-    report = trainer.train_many([_run(noisy_twin, "a", second, output=path)], _STAGES, seed=1)
-    assert not report.runs["a"].skipped
-    previous = tmp_path / "a.prev.pth"
-    assert sorted(p.name for p in tmp_path.iterdir()) == ["a.prev.pth", "a.pth"]
-    load_reconstructor(probe := noisy_twin.make_model(seed=5), previous)
-    assert _same_weights(probe, first_weights)
-    load_reconstructor(probe, path)
-    assert _same_weights(probe, _weights(second))
-
-    # a model that doesn't fit the existing output trains from scratch too; the old file is kept
     small = noisy_twin.make_model(hidden=8)
-    trainer.train_many([_run(noisy_twin, "a", small, output=path)], _STAGES, seed=2)
-    load_reconstructor(probe, previous)              # .prev now holds the second model
-    assert _same_weights(probe, _weights(second))
+    with pytest.raises(RuntimeError, match="skip_trained=False"):        # a skip target
+        trainer.train_many([_run(noisy_twin, "a", small, output=path)], _STAGES, skip_trained=True)
+    with pytest.raises(RuntimeError, match="don't fit"):                 # an init
+        trainer.train_many([_run(noisy_twin, "a", small, init=path)], _STAGES)
+    # without skip_trained, a model that doesn't fit the existing output simply overwrites it
+    trainer.train_many([_run(noisy_twin, "a", small, output=path)], _STAGES, seed=0)
     load_reconstructor(noisy_twin.make_model(seed=6, hidden=8), path)
 
 
 @pytest.mark.slow
-def test_skip_trained_with_a_mismatched_output_raises(noisy_twin, tmp_path):
+def test_an_interrupted_run_writes_nothing(noisy_twin, tmp_path):
     path = tmp_path / "a.pth"
-    trainer = _trainer(noisy_twin)
-    trainer.train_many([_run(noisy_twin, "a", noisy_twin.make_model(), output=path)], _STAGES, seed=0)
-    with pytest.raises(RuntimeError, match="skip_trained=False"):
-        trainer.train_many([_run(noisy_twin, "a", noisy_twin.make_model(hidden=8), output=path)],
-                           _STAGES, skip_trained=True)
+    before = noisy_twin.make_model(seed=1)
+    save_reconstructor(before, path)
+    calls = []
+
+    def failing_loss(*args):
+        calls.append(1)
+        if len(calls) == 3:                         # during stage 2
+            raise KeyboardInterrupt
+        return noisy_twin.loss(*args)
+
+    with pytest.raises(KeyboardInterrupt):
+        _trainer(noisy_twin, loss=None).train_many(
+            [TrainingRun("a", noisy_twin.make_model(), recipes=_RECIPE, loss=failing_loss,
+                         output=path)], [Stage(2, 1), Stage(2, 1)], seed=0)
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["a.pth"]
+    probe = noisy_twin.make_model(seed=2)
+    load_reconstructor(probe, path)
+    assert _same_weights(probe, _weights(before))
 
 
 @pytest.mark.slow
-def test_init_loads_weights_continues_in_place_and_is_never_skipped(noisy_twin, tmp_path):
+def test_no_init_continues_from_the_in_memory_weights(noisy_twin):
+    """Two train_many calls on the same model, with no init, equal one call with both stages."""
+    trainer = _trainer(noisy_twin)
+    split, joint = noisy_twin.make_model(), noisy_twin.make_model()
+    first = trainer.train_many([_run(noisy_twin, "a", split)], [Stage(3, 1)], seed=7)
+    second = trainer.train_many([_run(noisy_twin, "a", split)], [Stage(3, 1)])
+    both = trainer.train_many([_run(noisy_twin, "a", joint)], [Stage(3, 1), Stage(3, 1)], seed=7)
+    assert torch.equal(first.runs["a"].loss[0], both.runs["a"].loss[0])
+    assert torch.equal(second.runs["a"].loss[0], both.runs["a"].loss[1])
+    assert _same_weights(split, _weights(joint))
+
+
+@pytest.mark.slow
+def test_init_equal_to_output_continues_in_place(noisy_twin, tmp_path):
     path = tmp_path / "a.pth"
     trainer = _trainer(noisy_twin)
     first = noisy_twin.make_model()
     trainer.train_many([_run(noisy_twin, "a", first, output=path)], _STAGES, seed=0)
-    first_weights = _weights(first)
 
-    # lr = 0 leaves the weights where init put them, so the final file equals the init file
-    frozen = Recipe(lr=0.0, schedule="constant")
-    other = noisy_twin.make_model(seed=1)
-    report = trainer.train_many([_run(noisy_twin, "a", other, init=path, output=path, recipes=frozen)],
-                                _STAGES, skip_trained=True)
-    assert not report.runs["a"].skipped                 # init beats skip_trained
-    assert torch.isfinite(report.runs["a"].loss[0]).all()
-    assert _same_weights(other, first_weights)
-    assert load_reconstructor(noisy_twin.make_model(seed=2), path)["init"] == str(path)
-    load_reconstructor(probe := noisy_twin.make_model(seed=3), tmp_path / "a.prev.pth")
-    assert _same_weights(probe, first_weights)
-
-    # fine-tuning into a new file leaves the base untouched
-    tuned = noisy_twin.make_model(seed=4)
-    trainer.train_many([_run(noisy_twin, "ft", tuned, init=path, output=tmp_path / "ft.pth")], _STAGES)
-    assert not _same_weights(tuned, first_weights)
+    # skip_trained=False: loaded from the file, trained further, written back
+    model = noisy_twin.make_model(seed=1)
+    report = trainer.train_many([_run(noisy_twin, "a", model, init=path, output=path)], _STAGES, seed=1)
+    assert not report.runs["a"].skipped
+    assert not _same_weights(model, _weights(first))
+    probe = noisy_twin.make_model(seed=2)
     load_reconstructor(probe, path)
-    assert _same_weights(probe, first_weights)
+    assert _same_weights(probe, _weights(model))
+    # skip_trained=True: the output exists, so a re-run is skipped (Ideas/28; it used to retrain)
+    again = trainer.train_many([_run(noisy_twin, "a", noisy_twin.make_model(seed=3), init=path,
+                                     output=path)], _STAGES, skip_trained=True)
+    assert again.runs["a"].skipped
 
-    # init weights that don't fit the model raise
-    with pytest.raises(RuntimeError, match="don't fit"):
-        trainer.train_many([_run(noisy_twin, "a", noisy_twin.make_model(hidden=8), init=path)], _STAGES)
+
+@pytest.mark.slow
+def test_train_takes_init_output_and_skip_trained(noisy_twin, tmp_path, capsys):
+    path = tmp_path / "a.pth"
+    model = noisy_twin.make_model()
+    trainer = _trainer(noisy_twin, model)
+    loss, ideal = trainer.train(3, 1, recipe=_RECIPE, output=path)
+    assert torch.isfinite(loss).all() and torch.isfinite(ideal).all() and path.exists()
+    trained = _weights(model)
+
+    # a fresh network continues from the file (REPRO-24: no "from scratch" after a load)
+    trainer.phaseReconstructor = noisy_twin.make_model(seed=1)
+    capsys.readouterr()
+    trainer.train(3, 1, recipe=_FROZEN, init=path)
+    out = capsys.readouterr().out
+    assert f"model: continuing from {path}" in out and "scratch" not in out
+    assert _same_weights(trainer.phaseReconstructor, trained)
+
+    # skip_trained with an existing output: loaded, not trained, NaN trackers
+    trainer.phaseReconstructor = noisy_twin.make_model(seed=2)
+    loss, ideal = trainer.train(3, 1, output=path, skip_trained=True)
+    assert torch.isnan(loss).all() and torch.isnan(ideal).all()
+    assert _same_weights(trainer.phaseReconstructor, trained)
+
+
+def test_refresh_follows_a_recalibrated_twin(noisy_twin):
+    """ARCH-15: z_inv and the linear reconstructor follow DM changes made after the
+    Trainer was built; evaluate_many and train_many refresh them first."""
+    trainer = _trainer(noisy_twin)
+    old = trainer.z_inv.clone()
+    trainer.linear_reconstructor()
+    assert trainer._linear_ready
+    rotation = noisy_twin.dm.rotationAngle.detach().clone()
+    try:
+        noisy_twin.dm.rotationAngle = rotation + 5.0
+        trainer.evaluate_many({"oracle": trainer.oracle_reconstructor()}, seeds=[0], n_steps=2,
+                              psf_fov=PSF_FOV)
+        assert not trainer._linear_ready
+        with torch.no_grad():
+            expected = torch.linalg.pinv(noisy_twin.dm(noisy_twin.M2C.T).flatten(start_dim=-2))
+        assert torch.allclose(trainer.z_inv, expected) and not torch.allclose(trainer.z_inv, old)
+        assert trainer.z_inv.grad_fn is None
+    finally:
+        noisy_twin.dm.rotationAngle = rotation
 
 
 @pytest.mark.slow
