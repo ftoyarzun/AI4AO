@@ -15,8 +15,8 @@ import numpy as np
 ## WFS and Telescope parameters
 WFSParams = dict(
     {
-        "Nres":36,
-        "sampling":120/36,
+        "Nres":34,
+        "sampling":120/34,
         "D": 0.6,
         "centralObstruction": 0.,
         "useNoise": True,
