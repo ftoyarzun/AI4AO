@@ -358,6 +358,36 @@ class FocalPlaneWFS(WFS):
             self.ConfigureOptics()
             self.reference_intensity = None
 
+    def CalibrationConfig(self):
+        """The camera settings SaveCalibration stores: ``sampling``, the field
+        of view as it was given (``fov`` in lambda/D or ``fov_pix``, at most
+        one; both None for the full frame), ``wavelength`` (a list, one entry
+        per wavelength of the band) and ``propagation``."""
+        return {
+            "sampling": self._sampling,
+            "fov": self._fov,
+            "fov_pix": self._fov_pix,
+            "wavelength": self._wavelength.detach().cpu().tolist(),
+            "propagation": self.propagation,
+        }
+
+    def ApplyCalibrationConfig(self, config):
+        """Restore the settings of CalibrationConfig; a setting missing from
+        the file (e.g. one saved before they were stored) keeps its current value."""
+        propagation = config.get("propagation", self.propagation)
+        if propagation not in ("mft", "fft"):
+            raise ValueError(f"FocalPlaneWFS propagation must be 'mft' or 'fft', not {propagation!r}.")
+        has_field = "fov" in config or "fov_pix" in config
+        wavelength = config.get("wavelength")
+        self._SetState(config.get("sampling", self._sampling),
+                       config.get("fov") if has_field else self._fov,
+                       config.get("fov_pix") if has_field else self._fov_pix,
+                       self._wavelength if wavelength is None else torch.tensor(wavelength))
+        if propagation != self.propagation:
+            self.propagation = propagation
+            self.ConfigureOptics()
+            self.reference_intensity = None
+
     def RebuildMaskAndReference(self):
         """Rebuild the masks after a setting changed; the reference intensity
         is rebuilt on its next use."""

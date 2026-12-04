@@ -534,6 +534,36 @@ def test_learnable_masks_are_parameters_saved_and_frozen(device, tmp_path):
     assert "mask_P2_logit" not in camera.state_dict() and camera.stop == "F1"
 
 
+@pytest.mark.parametrize("field", [{"fov": 6.0}, {"fov_pix": 15}, {}])
+def test_save_calibration_restores_the_camera_settings(device, tmp_path, propagation, field):
+    """A camera built with other settings gets back the sampling, field of
+    view, wavelength band and propagation, hence the same frames."""
+    band = [600e-9, 650e-9]
+    camera = _camera(device, sampling=2.7, wavelength=torch.tensor(band), propagation=propagation, **field)
+    path = tmp_path / "camera.pth"
+    camera.SaveCalibration(str(path))
+
+    other = _camera(device, propagation="fft" if propagation == "mft" else "mft")
+    other.LoadCalibration(str(path))
+
+    assert other.sampling == 2.7 and other.propagation == propagation
+    assert other.Npix == camera.Npix and other.fov_pix == camera.fov_pix
+    assert other.CalibrationConfig() == camera.CalibrationConfig()
+    opd = _opd(device)
+    with torch.no_grad():
+        torch.testing.assert_close(other(opd), camera(opd))
+
+
+def test_load_calibration_without_settings_keeps_the_current_ones(device, tmp_path):
+    """A file saved before the settings were stored (config {}) changes nothing."""
+    path = tmp_path / "old.pth"
+    torch.save({"model": {}, "config": {}}, path)
+    camera = _camera(device, sampling=2.5, fov=5.0)
+    before = camera.CalibrationConfig()
+    camera.LoadCalibration(str(path))
+    assert camera.CalibrationConfig() == before
+
+
 def test_a_learnable_split_never_creates_or_loses_light(device):
     """Several channels of a learnable transmission are a lossless beam split,
     sum_k |t_k|**2 = 1 at every pixel for any logits, so the frame keeps the
