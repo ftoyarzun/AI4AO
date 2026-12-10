@@ -431,10 +431,13 @@ def test_center_psf_second_step_rejects_distant_source():
 # band_centre and a band-valued WFSParams["Wavelength"] (RepoReview 2026-12-01 PHY-13)
 # ---------------------------------------------------------------------------
 
-def test_band_centre_scalar_is_exact_and_band_is_min_max_mean():
+def test_band_centre_scalar_is_exact_and_band_is_min_max_mean(device):
     from AI4AO.Utils import band_centre
     assert band_centre(635e-9) == 635e-9
     assert band_centre(torch.tensor([800e-9, 600e-9, 650e-9])) == pytest.approx(700e-9, rel=1e-12)
+    on_dev = band_centre(torch.tensor([600e-9, 800e-9], device=device))
+    assert isinstance(on_dev, float)
+    assert on_dev == pytest.approx(700e-9, rel=1e-6)
     with pytest.raises(ValueError):
         band_centre([])
     with pytest.raises(ValueError):
@@ -504,7 +507,7 @@ def test_default_device_precedence(monkeypatch):
     assert default_device() == "cpu"
 
 
-def test_fused_optimizer_supported(device, monkeypatch):
+def test_fused_optimizer_supported(device):
     from AI4AO.Utils import fused_optimizer_supported
 
     assert fused_optimizer_supported("cpu") is False
@@ -520,12 +523,3 @@ def test_fused_optimizer_supported(device, monkeypatch):
         loss.backward()
         opt.step()
         assert torch.isfinite(p).all()
-
-    import torch.optim.optimizer as optimizer_mod
-
-    monkeypatch.setattr(
-        optimizer_mod, "_get_fused_kernels_supported_devices", lambda: ["cuda"]
-    )
-    assert fused_optimizer_supported("mps") is False
-    assert fused_optimizer_supported("cuda") is True
-    assert fused_optimizer_supported("cpu") is False

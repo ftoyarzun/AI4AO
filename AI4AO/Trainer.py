@@ -764,18 +764,9 @@ class Trainer:
         with self.camera.configured(sampling=psf_sampling, fov=psf_fov):
             peak0 = self.camera(torch.zeros_like(opd_gt[:1]), pupil_gt[:1])
         peak0 = peak0.flatten(1).amax(1)[0]
-        wavelength = torch.as_tensor(self.camera.wavelength)
-        if wavelength.device.type == "mps":
-            wavelength = wavelength.detach().cpu()
-        wavelength = wavelength.to(dtype=torch.float64).reshape(-1).mean()
+        wavelength = torch.as_tensor(self.camera.wavelength).detach().cpu().double().reshape(-1).mean()
         k = 2 * math.pi / float(wavelength)
-        is_mps = torch.device(self.device).type == "mps"
-        if is_mps:
-            recorded_residuals, recorded_strehls = [], []
-        else:
-            sum_sq = torch.zeros((), dtype=torch.float64, device=self.device)
-            sum_strehl = torch.zeros((), dtype=torch.float64, device=self.device)
-            sum_var = torch.zeros((), dtype=torch.float64, device=self.device)
+        sq_steps, strehl_steps, var_steps = [], [], []
         n_values, n_samples = 0, 0
         keep = {key: [] for key in ("opd", "pupil", "opd_reconstructed", "residual_opd",
                                     "wfs_frames", "psfs", "z_output")}
@@ -795,34 +786,24 @@ class Trainer:
             opd_reconstructed = self.dm(z_estimated @ M2C_T)
 
             if i >= record_from:
-                if is_mps:
-                    recorded_residuals.append(residual_opd[..., pupil])
-                    recorded_strehls.append(psf.flatten(1).amax(1) / peak0)
-                else:
-                    v = residual_opd[..., pupil].double()                  # (B, Npupil)
-                    sum_sq += (v ** 2).sum()
-                    n_values += v.numel()
-                    sum_strehl += (psf.flatten(1).amax(1) / peak0).double().sum()
-                    sum_var += torch.var(k * v, dim=-1).sum()
-                    n_samples += v.shape[0]
+                v = residual_opd[..., pupil]
+                sq_steps.append((v ** 2).sum())
+                strehl_steps.append((psf.flatten(1).amax(1) / peak0).sum())
+                var_steps.append(torch.var(k * v, dim=-1).sum())
+                n_values += v.numel()
+                n_samples += v.shape[0]
             if keep_trajectories:
                 for key, value in zip(keep, (opd_gt, pupil_gt, opd_reconstructed, residual_opd,
                                              wfs_frames, psf, z_output)):
                     keep[key].append(value)
 
-        if is_mps and recorded_residuals:
-            v = torch.stack(recorded_residuals).cpu().double()
-            s = torch.stack(recorded_strehls).cpu().double()
-            sum_sq = (v ** 2).sum()
-            n_values = v.numel()
-            sum_strehl = s.sum()
-            sum_var = torch.var(k * v, dim=-1).sum()
-            n_samples = s.numel()
-
         if n_samples:
-            metrics = {"nm_rms": math.sqrt(float(sum_sq) / n_values) * 1e9,
-                       "strehl": float(sum_strehl) / n_samples,
-                       "strehl_marechal": math.exp(-float(sum_var) / n_samples)}
+            sum_sq = float(torch.stack(sq_steps).cpu().double().sum())
+            sum_strehl = float(torch.stack(strehl_steps).cpu().double().sum())
+            sum_var = float(torch.stack(var_steps).cpu().double().sum())
+            metrics = {"nm_rms": math.sqrt(sum_sq / n_values) * 1e9,
+                       "strehl": sum_strehl / n_samples,
+                       "strehl_marechal": math.exp(-sum_var / n_samples)}
         else:
             metrics = {"nm_rms": float("nan"), "strehl": float("nan"), "strehl_marechal": float("nan")}
         result = None

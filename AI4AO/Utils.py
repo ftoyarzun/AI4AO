@@ -2,10 +2,6 @@
 import collections
 import os
 import torch # type: ignore[import]
-try:
-    import torch.optim.optimizer as _torch_optimizer # type: ignore[import]
-except ImportError:
-    _torch_optimizer = None
 import numpy as np
 import matplotlib.pyplot as plt
 from matplotlib.patches import Rectangle
@@ -72,7 +68,8 @@ def band_centre(wavelength):
     >>> round(band_centre([600e-9, 650e-9, 800e-9]) * 1e9, 6)
     700.0
     """
-    w = torch.as_tensor(wavelength, dtype=torch.float64).reshape(-1)
+    w = (wavelength.detach().cpu().double() if isinstance(wavelength, torch.Tensor)
+         else torch.as_tensor(wavelength, dtype=torch.float64)).reshape(-1)
     if w.numel() == 0 or not torch.all(w > 0):
         raise ValueError(f"wavelength must be positive and non-empty, got {wavelength!r}")
     return float((w.min() + w.max()) / 2)
@@ -127,20 +124,12 @@ def default_device() -> str:
 def fused_optimizer_supported(device) -> bool:
     """Whether the `fused=True` fast path (AdamW, ...) can be used on `device`.
 
-    torch's fused optimizer kernels are accelerated on CUDA and (on recent
-    PyTorch builds) Apple Silicon MPS, whereas CPU is excluded here even when
-    listed in PyTorch's internal registry. Callers should gate the flag on this
-    so the same code runs cleanly across CUDA, MPS, and CPU-only machines.
+    torch's fused optimizer kernels are accelerated on CUDA and Apple Silicon
+    MPS (PyTorch >= 2.15), whereas CPU returns ``False``. Callers should gate
+    the flag on this so the same code runs cleanly across CUDA, MPS, and
+    CPU-only machines.
     """
-    dev_type = torch.device(device).type
-    if dev_type not in ("cuda", "mps"):
-        return False
-    get_supported = getattr(
-        _torch_optimizer, "_get_fused_kernels_supported_devices", None
-    )
-    if get_supported is None:
-        return dev_type == "cuda"
-    return dev_type in get_supported()
+    return torch.device(device).type in ("cuda", "mps")
 
 
 def set_frozen(module, frozen):
@@ -290,10 +279,7 @@ def estimate_psf_sampling(psf):
     Raises ValueError below Nyquist (sampling < 2), where the support aliases,
     or when too few rings lie between 0.1 and the noise floor.
     """
-    psf = torch.as_tensor(psf)
-    if psf.device.type == "mps":
-        psf = psf.detach().cpu()
-    psf = psf.to(dtype=torch.float64)
+    psf = psf.detach().cpu().double() if isinstance(psf, torch.Tensor) else torch.as_tensor(psf, dtype=torch.float64)
     if psf.dim() != 2 or psf.shape[0] != psf.shape[1]:
         raise ValueError(f"estimate_psf_sampling expects a square 2-D image, got shape {tuple(psf.shape)}")
     N = psf.shape[-1]

@@ -123,8 +123,7 @@ python -m pip install torch --index-url https://download.pytorch.org/whl/cu124
 ```
 
 On Apple Silicon Macs, the default PyTorch wheel includes Metal (`mps`) support
-(on older PyTorch < 2.5 installs, set `PYTORCH_ENABLE_MPS_FALLBACK=1` if an op
-falls back to CPU).
+(requires PyTorch >= 2.15).
 
 Then clone and install AI4AO:
 

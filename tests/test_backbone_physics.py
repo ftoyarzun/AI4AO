@@ -138,9 +138,7 @@ def _directional_check(loss, tensor, step, rtol=5e-2):
 
 
 def _weighted_sum_f64(out, weights):
-    if out.device.type == "mps":
-        return (out.cpu().double() * weights.cpu().double()).sum()
-    return (out.double() * weights).sum()
+    return (out.cpu().double() * weights.detach().cpu().double()).sum()
 
 
 def _check_sensor(sensor, names, device, opd_step=1e-9):

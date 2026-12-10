@@ -21,8 +21,7 @@ python -m pip install torch --index-url https://download.pytorch.org/whl/cu124
 ```
 
 On Apple Silicon Macs, the default PyTorch wheel enables Metal (`mps`) acceleration
-(auto-selected by `AI4AO.default_device()`); on older PyTorch (< 2.5) installs, set
-`PYTORCH_ENABLE_MPS_FALLBACK=1` if a missing kernel needs CPU fallback.
+(auto-selected by `AI4AO.default_device()`; requires PyTorch >= 2.15).
 
 Then clone and install AI4AO in editable mode:
 

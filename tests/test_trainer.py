@@ -518,14 +518,14 @@ def test_rollout_window_and_metrics_match_hand_computation(noisy_twin):
     pupil = noisy_twin.wfs.pupil.bool()                       # the aperture, obstruction excluded
     assert (pupil != ds.pupil.bool()).any(), "the test twin needs a central obstruction"
     v = res.residual_opd[3:][..., pupil].cpu().double()     # frames int(0.3 n) .. n-1
-    assert metrics["nm_rms"] == pytest.approx(float(v.pow(2).mean().sqrt()) * 1e9, rel=1e-9)
+    assert metrics["nm_rms"] == pytest.approx(float(v.pow(2).mean().sqrt()) * 1e9, rel=1e-6)
     camera = FocalPlaneWFS.from_wfs(noisy_twin.wfs, sampling=4, fov=PSF_FOV)
     peak0 = camera(torch.zeros_like(res.opd[0][:1]), res.pupil[0][:1]).amax()
     strehl = (res.psfs[3:].flatten(2).amax(2) / peak0).mean()
     assert metrics["strehl"] == pytest.approx(float(strehl), rel=1e-6)
     k = 2 * np.pi / float(torch.as_tensor(noisy_twin.wfs.wavelength).cpu().double().reshape(-1).mean())
     marechal = torch.exp(-torch.var(k * v, dim=-1).mean())
-    assert metrics["strehl_marechal"] == pytest.approx(float(marechal), rel=1e-9)
+    assert metrics["strehl_marechal"] == pytest.approx(float(marechal), rel=1e-6)
     assert 0 < metrics["strehl_marechal"] <= 1
 
 
