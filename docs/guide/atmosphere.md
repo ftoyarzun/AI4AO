@@ -22,7 +22,7 @@ from mmengine import Config
 
 from AI4AO import PhaseDataset, InfinitePhaseScreen, imshow, imshow_multiple
 
-device = "cpu"  # or "cuda"
+device = "cpu"  # or "cuda", "mps", or default_device()
 p = Config.fromfile("Tutorials/basics/wfs_params_exp.py")
 WFSParams, AtmosParams = p.WFSParams, p.AtmosParams
 LoopParams, DMParams = p.LoopParams, p.DMParams

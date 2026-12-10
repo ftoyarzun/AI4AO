@@ -22,7 +22,7 @@ import torch
 
 @pytest.fixture
 def device():
-    """Defaults to CPU for speed/portability; override with AI4AO_TEST_DEVICE=cuda."""
+    """Defaults to CPU for speed/portability; override with AI4AO_TEST_DEVICE=cuda or AI4AO_TEST_DEVICE=mps."""
     return torch.device(os.environ.get("AI4AO_TEST_DEVICE", "cpu"))
 
 
