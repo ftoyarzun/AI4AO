@@ -59,6 +59,13 @@ ALL_TERMS = ("fitting", "servo", "aliasing", "noise", "static", "jitter")
 MAS_TO_RAD = np.pi / (180 * 3600 * 1000)
 
 
+def _float64_device(device):
+    """Device on which float64/complex128 setup math runs: CPU for MPS
+    (Metal has no float64), otherwise `device` itself."""
+    dev = torch.device(device)
+    return torch.device("cpu") if dev.type == "mps" else dev
+
+
 def _AsRange(value, name):
     """A scalar or a [min, max] pair as a (min, max) tuple of floats; a scalar
     is the degenerate range (value, value)."""
@@ -199,7 +206,10 @@ class PSFModel:
         self.delayFrames = LoopParams["delayFrames"]
 
         # Science wavelength or band (default: the WFS's), sorted ascending
-        wl = torch.as_tensor(PSFParams.get("Wavelength", WFSParams["Wavelength"]), dtype=torch.float64).reshape(-1)
+        wl = torch.as_tensor(PSFParams.get("Wavelength", WFSParams["Wavelength"]))
+        if wl.device.type == "mps":
+            wl = wl.detach().cpu()
+        wl = wl.to(dtype=torch.float64).reshape(-1)
         if wl.numel() == 0 or not torch.all(wl > 0):
             raise ValueError(f"PSFParams['Wavelength'] must be positive, got {PSFParams.get('Wavelength')}")
         wl = torch.sort(wl).values
@@ -209,8 +219,8 @@ class PSFModel:
         self.wavelength = float(wl[0])
         self.wavenumber = 2 * np.pi / self.wavelength
         # lambda_min / lambda per channel: its DFT scale onto the lambda_min pixels
-        self._band_scale64 = (wl[0] / wl).to(device)
-        self.band_scale = self._band_scale64.to(torch.float32)
+        self._band_scale64 = (wl[0] / wl).to(_float64_device(device))
+        self.band_scale = self._band_scale64.to(torch.float32).to(device)
         self._band_kernels = {}
 
         # WFS sensing wavelength (band centre for a polychromatic WFS), used only
@@ -554,10 +564,11 @@ class PSFModel:
         monochromatic path. Cached per (N, n)."""
         key = (N, n)
         if key not in self._band_kernels:
-            k = torch.arange(n, device=self.device, dtype=torch.float64) - n // 2
-            j = ((torch.arange(N, device=self.device) + N // 2) % N - N // 2).double()
+            f64_dev = _float64_device(self.device)
+            k = torch.arange(n, device=f64_dev, dtype=torch.float64) - n // 2
+            j = ((torch.arange(N, device=f64_dev) + N // 2) % N - N // 2).double()
             angle = -2 * np.pi * self._band_scale64.view(-1, 1, 1) * k.view(1, -1, 1) * j.view(1, 1, -1) / N
-            self._band_kernels[key] = torch.polar(torch.ones_like(angle), angle).to(torch.complex64)
+            self._band_kernels[key] = torch.polar(torch.ones_like(angle), angle).to(torch.complex64).to(self.device)
         return self._band_kernels[key]
 
     def _Peak(self, otf):

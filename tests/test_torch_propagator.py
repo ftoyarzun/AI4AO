@@ -688,3 +688,61 @@ def test_load_state_dict_rebuilds_masks_and_reference(tiny_wfs_params, tiny_zern
     if target.reference_intensity is not None:            # a camera rebuilds it on its next use
         torch.testing.assert_close(target.reference_intensity * scale, source.reference_intensity * scale)
         assert not target.reference_intensity.requires_grad   # eval: rebuilt without a graph
+
+
+# ---------------------------------------------------------------------------
+# AreaResample (high-contrast wings and differentiability on all devices)
+# ---------------------------------------------------------------------------
+
+def test_area_resample_preserves_high_contrast_wings(device):
+    from AI4AO.TorchPropagator import AreaResample
+
+    Npix_sim, Npix_out = 64, 48
+    coords = torch.arange(Npix_sim, device=device, dtype=torch.float32) - Npix_sim // 2
+    yy, xx = torch.meshgrid(coords, coords, indexing="ij")
+    r2 = yy ** 2 + xx ** 2
+    base = torch.exp(-r2 / 2.0) + 1e-9 / (1.0 + r2 / 100.0)
+    psf_sim = torch.stack([base, 0.8 * base, 1.2 * base], dim=0).unsqueeze(0)  # (1, 3, 64, 64)
+    scale = torch.tensor([1.25, 1.1, 1.0], device=device, dtype=torch.float32)
+
+    out = AreaResample(psf_sim, scale, Npix_out)
+    assert out.device.type == device.type
+    assert out.shape == (1, 3, Npix_out, Npix_out)
+
+    ref = AreaResample(psf_sim.cpu(), scale.cpu(), Npix_out)
+    wing = ref < 1e-7
+    assert wing.any()
+    rel_err = ((out.cpu()[wing] - ref[wing]).abs() / ref[wing]).max()
+    assert float(rel_err) < 1e-3
+    torch.testing.assert_close(out.cpu(), ref, rtol=1e-4, atol=1e-12)
+
+
+def test_area_resample_differentiable_wrt_image_and_scale(device):
+    from AI4AO.TorchPropagator import AreaResample
+
+    Npix_sim, Npix_out = 32, 24
+    coords = torch.arange(Npix_sim, device=device, dtype=torch.float32) - Npix_sim // 2
+    yy, xx = torch.meshgrid(coords, coords, indexing="ij")
+    r2 = yy ** 2 + xx ** 2
+    base = torch.exp(-r2 / 8.0) + 1e-3 / (1.0 + r2 / 16.0)
+    psf_data = torch.stack([base, 0.9 * base, 1.1 * base], dim=0).unsqueeze(0)
+    scale_data = torch.tensor([1.25, 1.13, 1.07], device=device, dtype=torch.float32)
+    weights = torch.rand(1, 3, Npix_out, Npix_out, device=device, dtype=torch.float32)
+
+    psf = psf_data.clone().requires_grad_(True)
+    scale = scale_data.clone().requires_grad_(True)
+    out = AreaResample(psf, scale, Npix_out)
+    (out * weights).sum().backward()
+
+    assert psf.grad is not None and torch.isfinite(psf.grad).all()
+    assert scale.grad is not None and torch.isfinite(scale.grad).all()
+    assert psf.grad.abs().max() > 0
+    assert (scale.grad.abs() > 0).all()
+
+    psf_ref = psf_data.cpu().clone().requires_grad_(True)
+    scale_ref = scale_data.cpu().clone().requires_grad_(True)
+    out_ref = AreaResample(psf_ref, scale_ref, Npix_out)
+    (out_ref * weights.cpu()).sum().backward()
+
+    torch.testing.assert_close(psf.grad.cpu(), psf_ref.grad, rtol=1e-3, atol=1e-5)
+    torch.testing.assert_close(scale.grad.cpu(), scale_ref.grad, rtol=1e-3, atol=1e-5)

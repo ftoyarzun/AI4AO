@@ -138,10 +138,29 @@ def AreaResample(psf_sim, scale, Npix_out):
     exact footprint integrals, fully vectorized and differentiable w.r.t.
     both the image and `scale`. The table is built in float64 because the
     corner differences of a cumulative sum would otherwise lose the faint
-    PSF wings to float32 cancellation.
+    PSF wings to float32 cancellation. On MPS (which has no float64), the same
+    exact piecewise-constant footprint integral is evaluated directly on-device
+    in `psf_sim.dtype` via separable non-negative 1-D pixel-overlap matrices,
+    avoiding both a CPU hop and cumulative-sum cancellation.
     """
     lead_shape = psf_sim.shape[:-3]
     Nwave, Npix_sim = psf_sim.shape[-3], psf_sim.shape[-1]
+    if psf_sim.device.type == "mps":
+        flat = psf_sim.reshape(-1, Nwave, Npix_sim, Npix_sim)
+        k = torch.arange(Npix_out + 1, device=psf_sim.device, dtype=psf_sim.dtype)
+        edges = (
+            Npix_sim // 2
+            + (k.view(1, -1) - Npix_out // 2 - 0.5)
+            * scale.to(dtype=psf_sim.dtype).view(-1, 1)
+        ).clamp(-0.5, Npix_sim - 0.5)
+        i = torch.arange(Npix_sim, device=psf_sim.device, dtype=psf_sim.dtype).view(1, 1, -1)
+        W = (
+            torch.minimum(edges[:, 1:, None], i + 0.5)
+            - torch.maximum(edges[:, :-1, None], i - 0.5)
+        ).clamp_min(0.0)
+        out = W.unsqueeze(0) @ flat @ W.unsqueeze(0).transpose(-1, -2)
+        return out.reshape(*lead_shape, Nwave, Npix_out, Npix_out)
+
     flat = psf_sim.reshape(-1, Nwave, Npix_sim, Npix_sim).double()
     B = flat.shape[0]
 

@@ -286,7 +286,7 @@ def test_fitting_recovers_r0(device):
     params = ds.DrawRandomParameters()
     target = ds.model.PSF(params)
 
-    log_r0 = torch.tensor([np.log(0.25)], device=device, requires_grad=True)
+    log_r0 = torch.tensor([np.log(0.25)], dtype=torch.float32, device=device, requires_grad=True)
     optimizer = torch.optim.Adam([log_r0], lr=0.05)
     for _ in range(150):
         fit = dict(params, r0=torch.exp(log_r0))
