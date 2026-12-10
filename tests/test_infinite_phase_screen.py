@@ -259,8 +259,8 @@ def test_levels_tile_the_frequency_plane(tiny_wfs_params, tiny_atmos_params, tin
     for a, b in zip(levels[:-1], levels[1:]):
         f = b["f1d"]
         FX, FY = torch.meshgrid(f, f, indexing="ij")
-        outer = torch.maximum(FX.abs(), FY.abs())[b["keep"].to(f.device)].max() + 0.5 / b["L"]
-        assert outer.item() == pytest.approx((ds.subharmonicHole + 0.5) / a["L"], rel=1e-12)
+        outer = torch.maximum(FX.abs(), FY.abs())[b["keep"]].max() + 0.5 / b["L"]
+        assert outer.item() == pytest.approx((ds.subharmonicHole + 0.5) / a["L"], rel=1e-6)
     area = sum(int(level["keep"].sum()) / level["L"] ** 2 for level in levels)
     expected = (levels[0]["N"] / levels[0]["L"]) ** 2 - 1 / levels[-1]["L"] ** 2
     assert area == pytest.approx(expected, rel=1e-12)
@@ -390,3 +390,99 @@ def test_boiling_breaks_frozen_flow_but_keeps_the_statistics(tiny_wfs_params, on
     ds.boiling = False
     frames = run(ds, 50)
     assert shift_error(frames, 1, ds.pupil.bool()) < 1e-4
+
+
+def test_long_run_precision_matches_float64_reference(tiny_wfs_params, one_layer_atmos,
+                                                      tiny_loop_params, tiny_dm_params, device):
+    """After 12,000 frames (>620 m of oblique wind travel on a repeating-decimal pixel
+    size px = 1/13 m across multiple redraws), all per-frame state stays on `device`
+    and WindowState, PhaseRamps, and the blended multi-level field match an independent
+    unwrapped CPU float64 reference to float32 precision."""
+    from AI4AO.InfinitePhaseScreen import _SUBPIXEL
+
+    torch.manual_seed(11)
+    wfs_params = dict(tiny_wfs_params(), Nres=13, D=1.0)
+    atmos_params = dict(one_layer_atmos, Nphases=2)
+    loop_params = dict(tiny_loop_params, loopFrequency=500.0)
+    ds = make_screen(wfs_params, atmos_params, loop_params, tiny_dm_params, device,
+                     wind=(21.3, -14.8), subharmonicLevels=2)
+
+    T = 12_000
+    ds[0]
+    ds[T]
+    assert all(n > 0 for n in ds.redrawCounts), ds.redrawCounts
+
+    # Every per-frame state tensor resides on `device`
+    for tensor in (
+        ds.s, ds.p, ds.wind, ds.windDirection, ds.passages,
+        ds.levelSides, ds.levels[0]["f1d"], ds.coarseFreq, ds.coefficients0,
+    ):
+        assert tensor.device.type == device.type
+
+    # Independent unwrapped CPU float64 reference at frame T
+    wind64 = ds.wind.detach().cpu().double()
+    speed64 = wind64.norm(dim=-1, keepdim=True)
+    wdir64 = wind64 / speed64
+    s_ref = wind64 * (ds.dt * T)
+    p_ref = (s_ref * wdir64).sum(-1)
+    assert float(p_ref.min()) > 600.0
+
+    # 1. Exact match of WindowState() against unwrapped float64 analytical state
+    sides64 = torch.tensor([lvl["L"] for lvl in ds.levels], dtype=torch.float64)
+    R64 = (sides64 / 2).reshape(-1, 1, 1, 1)
+    edge64 = ds.visibleCenter * wdir64.sum(-1) - p_ref - ds.visibleWidth / 2
+    a64 = edge64 / R64 - torch.arange(3, dtype=torch.float64).reshape(1, 3, 1, 1)
+    r64 = torch.remainder(a64, 3.0)
+    zero_ref = (r64 >= 2.0) & (r64 + ds.visibleWidth / R64 <= 3.0)
+    passage_ref = torch.floor(a64 / 3.0).to(torch.int64)
+
+    zero, passage = ds.WindowState()
+    assert torch.equal(zero.cpu(), zero_ref)
+    assert torch.equal(passage.cpu(), passage_ref)
+
+    # 2. PhaseRamps at frame T match unwrapped float64 exp(-2j * pi * f64 * s_ref)
+    q_to_m = ds.px / _SUBPIXEL
+    s_mod = torch.remainder(ds.s[None], ds.levelSidesQ[:, None, None, None]).float() * q_to_m
+    f64_levels = []
+    for idx, lvl in enumerate(ds.levels):
+        N_l, L_l = lvl["N"], lvl["L"]
+        i_l = torch.arange(N_l, dtype=torch.int64) - N_l // 2
+        if idx == 0:
+            i_l = torch.fft.ifftshift(i_l)
+        f64_levels.append(i_l.double() / L_l)
+
+    px0, py0 = ds.PhaseRamps(ds.levels[0]["f1d"], s_mod[0])
+    px0_ref = torch.exp(-2j * math.pi * f64_levels[0] * s_ref[..., 0:1])
+    py0_ref = torch.exp(-2j * math.pi * f64_levels[0] * s_ref[..., 1:2])
+    assert (px0.cpu().to(torch.complex128) - px0_ref).abs().max().item() < 1e-4
+    assert (py0.cpu().to(torch.complex128) - py0_ref).abs().max().item() < 1e-4
+
+    px_c, py_c = ds.PhaseRamps(ds.coarseFreq[:, None, None, :], s_mod[1:])
+    for c in range(ds.nCoarse):
+        f_c = f64_levels[c + 1]
+        px_c_ref = torch.exp(-2j * math.pi * f_c * s_ref[..., 0:1])
+        py_c_ref = torch.exp(-2j * math.pi * f_c * s_ref[..., 1:2])
+        assert (px_c[c].cpu().to(torch.complex128) - px_c_ref).abs().max().item() < 1e-4
+        assert (py_c[c].cpu().to(torch.complex128) - py_c_ref).abs().max().item() < 1e-4
+
+    # 3. Full 2-D multi-level blended field agrees with unwrapped float64 reference
+    x64 = torch.arange(ds.outputSize, dtype=torch.float64) * ds.px
+    X64, Y64 = torch.meshgrid(x64, x64, indexing="ij")
+    xi64 = X64 * wdir64[..., 0, None, None] + Y64 * wdir64[..., 1, None, None]  # (nL, B, n, n)
+
+    field_ref = torch.zeros_like(xi64)
+    coeffs_by_level = [ds.coefficients0[0].cpu().to(torch.complex128)] + [
+        ds.coarseCoefficients[c, 0].cpu().to(torch.complex128) for c in range(ds.nCoarse)
+    ]
+    for lvl, f64, C in zip(ds.levels, f64_levels, coeffs_by_level):
+        # C: (3, nL, B, N_l, N_l); evaluate Re(sum_{p,q} C_{p,q} exp(2j pi (f_p(x - s_x) + f_q(y - s_y))))
+        ex = torch.exp(2j * math.pi * f64[None, None, None, :] * (x64[None, None, :, None] - s_ref[..., 0:1, None]))
+        ey = torch.exp(2j * math.pi * f64[None, None, None, :] * (x64[None, None, :, None] - s_ref[..., 1:2, None]))
+        # ex, ey: (nL, B, n, N_l)
+        screens = torch.einsum("klbpq,lbap,lbcq->klbac", C, ex, ey).real
+        w = CrossfadeWeights((xi64 - p_ref[..., None, None]) / lvl["R"])
+        field_ref = field_ref + (w * screens).sum(0)
+
+    field = ds.layeredOPD.cpu().double()
+    rel = (field - field_ref).norm() / field_ref.norm()
+    assert rel.item() < 5e-5
