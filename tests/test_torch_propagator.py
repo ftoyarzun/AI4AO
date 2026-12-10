@@ -694,6 +694,60 @@ def test_load_state_dict_rebuilds_masks_and_reference(tiny_wfs_params, tiny_zern
 # AreaResample (high-contrast wings and differentiability on all devices)
 # ---------------------------------------------------------------------------
 
+def _brute_force_area_resample_f64(psf_sim, scale, Npix_out):
+    """Independent float64 CPU reference for AreaResample: directly integrates
+    each output pixel's 2-D rectangular footprint [y_lo, y_hi] x [x_lo, x_hi]
+    clipped to [-0.5, Npix_sim - 0.5] against overlapping sim pixel squares
+    [iy - 0.5, iy + 0.5] x [ix - 0.5, ix + 0.5] via explicit loops over
+    wavelength and output pixels (no separable W @ flat @ W.T)."""
+    import math
+
+    psf64 = psf_sim.cpu().double()
+    scale64 = scale.cpu().double()
+    lead_shape = psf64.shape[:-3]
+    Nwave, Npix_sim = psf64.shape[-3], psf64.shape[-1]
+    flat = psf64.reshape(-1, Nwave, Npix_sim, Npix_sim)
+    B = flat.shape[0]
+    half_sim = Npix_sim // 2
+    half_out = Npix_out // 2
+
+    rows_w = []
+    for w in range(Nwave):
+        s = scale64[w]
+        grid_y = []
+        for py in range(Npix_out):
+            y_lo = (half_sim + (py - half_out - 0.5) * s).clamp(-0.5, Npix_sim - 0.5)
+            y_hi = (half_sim + (py + 0.5 - half_out) * s).clamp(-0.5, Npix_sim - 0.5)
+            ylo_v, yhi_v = float(y_lo.detach()), float(y_hi.detach())
+            iy0 = max(0, math.floor(ylo_v + 0.5))
+            iy1 = min(Npix_sim, math.ceil(yhi_v + 0.5))
+            if yhi_v <= ylo_v or iy0 >= iy1:
+                grid_y.append(flat.new_zeros(B, Npix_out))
+                continue
+            iy = torch.arange(iy0, iy1, dtype=torch.float64)
+            dy = (torch.minimum(y_hi, iy + 0.5) - torch.maximum(y_lo, iy - 0.5)).clamp_min(0.0)
+
+            cols = []
+            for px in range(Npix_out):
+                x_lo = (half_sim + (px - half_out - 0.5) * s).clamp(-0.5, Npix_sim - 0.5)
+                x_hi = (half_sim + (px + 0.5 - half_out) * s).clamp(-0.5, Npix_sim - 0.5)
+                xlo_v, xhi_v = float(x_lo.detach()), float(x_hi.detach())
+                ix0 = max(0, math.floor(xlo_v + 0.5))
+                ix1 = min(Npix_sim, math.ceil(xhi_v + 0.5))
+                if xhi_v <= xlo_v or ix0 >= ix1:
+                    cols.append(flat.new_zeros(B))
+                    continue
+                ix = torch.arange(ix0, ix1, dtype=torch.float64)
+                dx = (torch.minimum(x_hi, ix + 0.5) - torch.maximum(x_lo, ix - 0.5)).clamp_min(0.0)
+                area = dy[:, None] * dx[None, :]
+                patch = flat[:, w, iy0:iy1, ix0:ix1]
+                cols.append((patch * area).sum(dim=(-2, -1)))
+            grid_y.append(torch.stack(cols, dim=-1))
+        rows_w.append(torch.stack(grid_y, dim=-2))
+    out = torch.stack(rows_w, dim=1)
+    return out.reshape(*lead_shape, Nwave, Npix_out, Npix_out)
+
+
 def test_area_resample_preserves_high_contrast_wings(device):
     from AI4AO.TorchPropagator import AreaResample
 
@@ -709,12 +763,14 @@ def test_area_resample_preserves_high_contrast_wings(device):
     assert out.device.type == device.type
     assert out.shape == (1, 3, Npix_out, Npix_out)
 
-    ref = AreaResample(psf_sim.cpu(), scale.cpu(), Npix_out)
+    with torch.no_grad():
+        ref = _brute_force_area_resample_f64(psf_sim, scale, Npix_out)
+    out_cpu = out.cpu().double()
     wing = ref < 1e-7
     assert wing.any()
-    rel_err = ((out.cpu()[wing] - ref[wing]).abs() / ref[wing]).max()
+    rel_err = ((out_cpu[wing] - ref[wing]).abs() / ref[wing]).max()
     assert float(rel_err) < 1e-3
-    torch.testing.assert_close(out.cpu(), ref, rtol=1e-4, atol=1e-12)
+    torch.testing.assert_close(out_cpu, ref, rtol=1e-4, atol=1e-12)
 
 
 def test_area_resample_differentiable_wrt_image_and_scale(device):
@@ -739,10 +795,25 @@ def test_area_resample_differentiable_wrt_image_and_scale(device):
     assert psf.grad.abs().max() > 0
     assert (scale.grad.abs() > 0).all()
 
-    psf_ref = psf_data.cpu().clone().requires_grad_(True)
-    scale_ref = scale_data.cpu().clone().requires_grad_(True)
-    out_ref = AreaResample(psf_ref, scale_ref, Npix_out)
-    (out_ref * weights.cpu()).sum().backward()
+    weights64 = weights.detach().cpu().double()
+    psf_ref = psf_data.detach().cpu().double().requires_grad_(True)
+    scale_ref = scale_data.detach().cpu().double().requires_grad_(True)
+    out_ref = _brute_force_area_resample_f64(psf_ref, scale_ref, Npix_out)
+    (out_ref * weights64).sum().backward()
 
-    torch.testing.assert_close(psf.grad.cpu(), psf_ref.grad, rtol=1e-3, atol=1e-5)
-    torch.testing.assert_close(scale.grad.cpu(), scale_ref.grad, rtol=1e-3, atol=1e-5)
+    torch.testing.assert_close(psf.grad.cpu().double(), psf_ref.grad, rtol=1e-3, atol=1e-5)
+    torch.testing.assert_close(scale.grad.cpu().double(), scale_ref.grad, rtol=1e-3, atol=1e-5)
+
+    # Independent central finite-difference check on scale.grad using the brute-force reference
+    eps = 1e-6
+    scale_fd = torch.empty_like(scale_ref)
+    with torch.no_grad():
+        for w in range(scale_ref.numel()):
+            sp = scale_ref.detach().clone()
+            sm = scale_ref.detach().clone()
+            sp[w] += eps
+            sm[w] -= eps
+            lp = (_brute_force_area_resample_f64(psf_ref.detach(), sp, Npix_out) * weights64).sum()
+            lm = (_brute_force_area_resample_f64(psf_ref.detach(), sm, Npix_out) * weights64).sum()
+            scale_fd[w] = (lp - lm) / (2 * eps)
+    torch.testing.assert_close(scale.grad.cpu().double(), scale_fd, rtol=1e-3, atol=1e-5)
