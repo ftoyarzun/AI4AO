@@ -61,6 +61,13 @@ from .PSD import (  # noqa: F401
 )
 
 
+def _float64_device(device):
+    """Device on which float64/complex128 kinematics and level setup run:
+    CPU for MPS (Metal has no float64), otherwise `device` itself."""
+    dev = torch.device(device)
+    return torch.device("cpu") if dev.type == "mps" else dev
+
+
 def FFTFriendlyOdd(n):
     """Smallest odd integer >= n whose prime factors are all in {3, 5, 7}.
     Odd avoids a Nyquist term (its real part flickers under sub-pixel shifts)."""
@@ -419,6 +426,7 @@ class InfinitePhaseScreen(Dataset):
         if key in self._levelCache:
             return self._levelCache[key]
 
+        f64_dev = _float64_device(self.device)
         visiblePx = math.ceil(self.visibleWidth / self.px)
         N = FFTFriendlyOdd(max(self.outputSize, 2 * (visiblePx + stepPx + 1) + 1))  # R0 >= visible + one step
         L = N * self.px
@@ -435,18 +443,18 @@ class InfinitePhaseScreen(Dataset):
             keep = (I != 0) | (J != 0)
             if not last:
                 keep &= torch.maximum(I.abs(), J.abs()) > hole
-            levels.append({"index": index, "L": L, "R": L / 2, "N": N, "f1d": i.double() / L, "keep": keep})
+            levels.append({"index": index, "L": L, "R": L / 2, "N": N, "f1d": i.to(f64_dev).double() / L, "keep": keep})
             if last:
                 break
             L, N = L * q, (2 * hole + 1) * q
 
         geometry = {"levels": levels,
-                    "sides": torch.tensor([level["L"] for level in levels], dtype=torch.float64, device=self.device),
+                    "sides": torch.tensor([level["L"] for level in levels], dtype=torch.float64, device=f64_dev),
                     "coarseFreq": None, "coarseET": None, "coarseK": None}
         if len(levels) > 1:
-            x = torch.arange(self.outputSize, device=self.device, dtype=torch.float64) * self.px
+            x = torch.arange(self.outputSize, device=f64_dev, dtype=torch.float64) * self.px
             f = torch.stack([level["f1d"] for level in levels[1:]])
-            E = torch.exp(2j * math.pi * x[:, None] * f[:, None, :]).to(torch.complex64)  # (nC, n, Nc)
+            E = torch.exp(2j * math.pi * x[:, None] * f[:, None, :]).to(torch.complex64).to(self.device)  # (nC, n, Nc)
             geometry["coarseFreq"] = f
             geometry["coarseET"] = E.transpose(-1, -2).contiguous()
             geometry["coarseK"] = torch.stack([E.real, -E.imag], -1).flatten(-2).transpose(-1, -2).contiguous()
@@ -460,10 +468,11 @@ class InfinitePhaseScreen(Dataset):
     @torch.no_grad()
     def ResetScreens(self):
         """Size the levels for the current winds, draw every screen and set s = 0."""
+        f64_dev = _float64_device(self.device)
         wind = torch.stack((self.windSpeedVector_x, self.windSpeedVector_y), -1).reshape(self.nLayers, self.Nphases, 2)
-        self.wind = wind.double()
+        self.wind = wind.to(f64_dev).double()
         speed = self.wind.norm(dim=-1, keepdim=True)
-        default = torch.tensor([1.0, 0.0], device=self.device, dtype=torch.float64)
+        default = torch.tensor([1.0, 0.0], device=f64_dev, dtype=torch.float64)
         self.windDirection = torch.where(speed > 0, self.wind / speed.clamp_min(1e-300), default)
         self.s = torch.zeros_like(self.wind)  # accumulated displacement (m), float64
 
@@ -476,7 +485,7 @@ class InfinitePhaseScreen(Dataset):
         nPSD = 2 if (self.useScintillation and self.generateClosedLoop) else 1
         amplitudes = []
         for level in self.levels:
-            f = level["f1d"].float()
+            f = level["f1d"].float().to(self.device)
             FX, FY = torch.meshgrid(f, f, indexing="ij")
             total, atmosphere = self.ResidualOPDPSD(FX, FY)
             psds = torch.stack([total, atmosphere.expand_as(total)][:nPSD])  # (nPSD, nL, B, N, N)
@@ -502,7 +511,7 @@ class InfinitePhaseScreen(Dataset):
             self.boilingTimes = torch.empty(self.Nphases, device=self.device).uniform_(low, high)
             rho = []
             for level in self.levels:
-                f = level["f1d"].float()
+                f = level["f1d"].float().to(self.device)
                 FX, FY = torch.meshgrid(f, f, indexing="ij")
                 rate = (torch.sqrt(FX**2 + FY**2) * self.D) ** (2 / 3) / self.boilingTimes.reshape(-1, 1, 1)
                 rho.append(torch.exp(-self.dt * rate))  # (B, N, N)
@@ -526,7 +535,7 @@ class InfinitePhaseScreen(Dataset):
         R = (self.levelSides / 2).reshape(-1, 1, 1, 1)
         p = (self.s * self.windDirection).sum(-1)
         edge = self.visibleCenter * self.windDirection.sum(-1) - p - self.visibleWidth / 2  # along-wind start (m)
-        a = edge / R - torch.arange(3, device=self.device, dtype=torch.float64).reshape(1, 3, 1, 1)
+        a = edge / R - torch.arange(3, device=self.s.device, dtype=torch.float64).reshape(1, 3, 1, 1)
         r = torch.remainder(a, 3)
         return (r >= 2) & (r + self.visibleWidth / R <= 3), torch.floor(a / 3)
 
@@ -580,17 +589,17 @@ class InfinitePhaseScreen(Dataset):
         # Everything below is evaluated on the transposed grid (both transforms then end on a
         # contiguous axis) and transposed back once at the end.
         n = self.outputSize
-        ux = self.windDirection[..., 0].float()[..., None, None]
-        uy = self.windDirection[..., 1].float()[..., None, None]
+        ux = self.windDirection[..., 0].float().to(self.device)[..., None, None]
+        uy = self.windDirection[..., 1].float().to(self.device)[..., None, None]
         xiT = self.Y * ux + self.X * uy                                  # along-wind coordinate at [m, n] = (x_n, y_m)
         sides = self.levelSides
-        p = torch.remainder((self.s * self.windDirection).sum(-1), 1.5 * sides[:, None, None]).float()  # mod 3R
-        R = (sides / 2).float()
+        p = torch.remainder((self.s * self.windDirection).sum(-1), 1.5 * sides[:, None, None]).float().to(self.device)  # mod 3R
+        R = (sides / 2).float().to(self.device)
         s = torch.remainder(self.s, sides[:, None, None, None])          # a shift by L is the identity on a torus
 
         # Level 0: pruned inverse FFT (no 1/N scaling) -- transform along f_y, keep the n output
         # columns, apply the f_x ramp while transposing, then transform along f_x.
-        phaseX, phaseY = self.PhaseRamps(self.levels[0]["f1d"], s[0])  # (nL, B, N0)
+        phaseX, phaseY = (t.to(self.device) for t in self.PhaseRamps(self.levels[0]["f1d"], s[0]))  # (nL, B, N0)
         G = torch.fft.ifft(self.coefficients0 * phaseY[..., None, :], dim=-1, norm="forward")[..., :n]
         G = G.transpose(-1, -2) * phaseX[..., None, :]                   # (nPSD, 3, nL, B, n, N0)
         fieldT = torch.fft.ifft(G, dim=-1, norm="forward")[..., :n].real
@@ -607,7 +616,7 @@ class InfinitePhaseScreen(Dataset):
                 c = slice(start, start + chunk)
                 C = self.coarseCoefficients[c]                            # (nc, nPSD, 3, nL, B, Nc, Nc)
                 nc = C.shape[0]
-                phaseX, phaseY = self.PhaseRamps(self.coarseFreq[c, None, None, :], s[1:][c])  # (nc, nL, B, Nc)
+                phaseX, phaseY = (t.to(self.device) for t in self.PhaseRamps(self.coarseFreq[c, None, None, :], s[1:][c]))  # (nc, nL, B, Nc)
                 G = C * phaseX[:, None, None, ..., :, None] * phaseY[:, None, None, ..., None, :]
                 H = G.reshape(nc, M * Nc, Nc) @ self.coarseET[c]          # sum over f_y: (nc, M * Nc, n)
                 H = H.reshape(nc, M, Nc, n).transpose(-1, -2).contiguous()  # (nc, M, m, Nc)

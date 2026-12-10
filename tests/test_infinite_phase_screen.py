@@ -259,7 +259,7 @@ def test_levels_tile_the_frequency_plane(tiny_wfs_params, tiny_atmos_params, tin
     for a, b in zip(levels[:-1], levels[1:]):
         f = b["f1d"]
         FX, FY = torch.meshgrid(f, f, indexing="ij")
-        outer = torch.maximum(FX.abs(), FY.abs())[b["keep"]].max() + 0.5 / b["L"]
+        outer = torch.maximum(FX.abs(), FY.abs())[b["keep"].to(f.device)].max() + 0.5 / b["L"]
         assert outer.item() == pytest.approx((ds.subharmonicHole + 0.5) / a["L"], rel=1e-12)
     area = sum(int(level["keep"].sum()) / level["L"] ** 2 for level in levels)
     expected = (levels[0]["N"] / levels[0]["L"]) ** 2 - 1 / levels[-1]["L"] ** 2
@@ -306,10 +306,10 @@ def test_exact_modal_variances_match_von_karman(tiny_wfs_params, one_layer_atmos
                              tiny_loop_params, tiny_dm_params, device)
     ds[0]
     px, Nres = ds.px, ds.Nres
-    pupil = ds.pupil.bool()
+    pupil = ds.pupil.bool().cpu()
     rows, cols = torch.where(pupil)
     dR, dC = rows[:, None] - rows[None, :], cols[:, None] - cols[None, :]
-    lags = torch.arange(-Nres + 1, Nres, device=device, dtype=torch.float64) * px
+    lags = torch.arange(-Nres + 1, Nres, dtype=torch.float64) * px
     Z, _ = Zernike(pupil, 20)  # j = 2..21
     Z = Z.double()
 
@@ -317,17 +317,17 @@ def test_exact_modal_variances_match_von_karman(tiny_wfs_params, one_layer_atmos
         return torch.einsum("jp,pq,jq->j", Z, C, Z) / Z.shape[1] ** 2
 
     def level_covariance(level, amplitude):
-        f = level["f1d"]
+        f = level["f1d"].cpu()
         FX, FY = torch.meshgrid(f, f, indexing="ij")
-        k = level["keep"]
+        k = level["keep"].cpu()
         ex = torch.exp(2j * math.pi * torch.outer(FX[k], lags))
         ey = torch.exp(2j * math.pi * torch.outer(FY[k], lags))
-        Cg = torch.einsum("k,ka,kb->ab", amplitude.double()[k].to(torch.complex128) ** 2, ex, ey).real
+        Cg = torch.einsum("k,ka,kb->ab", amplitude.cpu().double()[k].to(torch.complex128) ** 2, ex, ey).real
         return Cg[dR + Nres - 1, dC + Nres - 1]
 
     # reference: a 2048-pixel torus (128 m), effectively infinite for L0 = 25 m
     N_ref = 2048
-    f = torch.fft.fftfreq(N_ref, d=px, dtype=torch.float64, device=device)
+    f = torch.fft.fftfreq(N_ref, d=px, dtype=torch.float64)
     FX, FY = torch.meshgrid(f, f, indexing="ij")
     C_ref = torch.fft.fft2(VonKarmanOPDPSD(FX**2 + FY**2, r0, L0)).real / (N_ref * px) ** 2
     reference = modal_variance(C_ref[dR % N_ref, dC % N_ref])
@@ -350,7 +350,7 @@ def test_exact_modal_variances_match_von_karman(tiny_wfs_params, one_layer_atmos
 
     # for contrast: PhaseDataset's 2 Nres torus misses about half of the tip/tilt
     N_old = 2 * Nres
-    f = (torch.arange(N_old, device=device, dtype=torch.float64) - N_old // 2) / (N_old * px)
+    f = (torch.arange(N_old, dtype=torch.float64) - N_old // 2) / (N_old * px)
     FX, FY = torch.meshgrid(f, f, indexing="ij")
     keep = (FX != 0) | (FY != 0)
     amp = torch.sqrt(VonKarmanOPDPSD(FX**2 + FY**2, r0, L0)) / (N_old * px) * keep
