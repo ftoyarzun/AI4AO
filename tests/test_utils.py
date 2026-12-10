@@ -282,6 +282,7 @@ def test_estimate_psf_sampling_recovers_sampling(device, k, crop_fraction):
     sampling = (48 + 2 * k) / 48                    # exactly what the camera's FFT produces
     crop = None if crop_fraction is None else int(crop_fraction * sampling * 48)
     estimate = estimate_psf_sampling(_noisy_psf(sampling, device, crop=crop))
+    assert isinstance(estimate, float)
     assert estimate == pytest.approx(sampling, rel=0.01)
 
 
@@ -478,3 +479,53 @@ def test_datasets_refuse_the_wind_in_loop_params(tiny_wfs_params, tiny_atmos_par
     for cls in (PhaseDataset, InfinitePhaseScreen):
         with pytest.raises(ValueError, match=r"AtmosParams\[\"windSpeedVector\"\]"):
             cls(tiny_wfs_params(), tiny_atmos_params, loop, tiny_dm_params, device)
+
+
+# ---------------------------------------------------------------------------
+# default_device / fused_optimizer_supported
+# ---------------------------------------------------------------------------
+
+def test_default_device_precedence(monkeypatch):
+    import AI4AO
+    from AI4AO.Utils import default_device
+
+    assert AI4AO.default_device is default_device
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.backends.mps, "is_available", lambda: True)
+    assert default_device() == "cuda"
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    monkeypatch.setattr(torch.backends.mps, "is_available", lambda: True)
+    assert default_device() == "mps"
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    monkeypatch.setattr(torch.backends.mps, "is_available", lambda: False)
+    assert default_device() == "cpu"
+
+
+def test_fused_optimizer_supported(device, monkeypatch):
+    from AI4AO.Utils import fused_optimizer_supported
+
+    assert fused_optimizer_supported("cpu") is False
+    assert fused_optimizer_supported(torch.device("cpu")) is False
+    assert fused_optimizer_supported("cuda") is True
+    assert fused_optimizer_supported("cuda:0") is True
+    assert fused_optimizer_supported("mps") is True
+
+    if device.type == "mps":
+        p = torch.nn.Parameter(torch.ones(4, device=device))
+        opt = torch.optim.AdamW([p], lr=1e-2, fused=True)
+        loss = (p ** 2).sum()
+        loss.backward()
+        opt.step()
+        assert torch.isfinite(p).all()
+
+    import torch.optim.optimizer as optimizer_mod
+
+    monkeypatch.setattr(
+        optimizer_mod, "_get_fused_kernels_supported_devices", lambda: ["cuda"]
+    )
+    assert fused_optimizer_supported("mps") is False
+    assert fused_optimizer_supported("cuda") is True
+    assert fused_optimizer_supported("cpu") is False
