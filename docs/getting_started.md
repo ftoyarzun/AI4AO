@@ -13,12 +13,15 @@ python -m pip install --upgrade pip setuptools wheel typing-extensions
 ```
 
 **Install PyTorch first.** It is deliberately not a hard dependency, so that you can
-choose the build that matches your CUDA setup. Follow
-<https://pytorch.org/get-started/locally/> (CUDA is strongly recommended), for example:
+choose the build that matches your hardware. Follow
+<https://pytorch.org/get-started/locally/> (CUDA or Apple Silicon MPS is recommended), for example:
 
 ```bash
 python -m pip install torch --index-url https://download.pytorch.org/whl/cu124
 ```
+
+On Apple Silicon Macs, the default PyTorch wheel enables Metal (`mps`) acceleration
+(auto-selected by `AI4AO.default_device()`; requires PyTorch >= 2.15).
 
 Then clone and install AI4AO in editable mode:
 
@@ -72,4 +75,5 @@ pytest tests/                 # full suite
 pytest tests/ -m "not slow"   # skip the end-to-end training / calibration loops
 ```
 
-Tests run on CPU by default. Set `AI4AO_TEST_DEVICE=cuda` to run them on the GPU.
+Tests run on CPU by default. Set `AI4AO_TEST_DEVICE=cuda` or `AI4AO_TEST_DEVICE=mps`
+to run them on a CUDA or Apple Silicon GPU.

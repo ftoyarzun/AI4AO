@@ -137,12 +137,16 @@ def _directional_check(loss, tensor, step, rtol=5e-2):
     assert analytic == pytest.approx(numeric, rel=rtol)
 
 
+def _weighted_sum_f64(out, weights):
+    return (out.cpu().double() * weights.detach().cpu().double()).sum()
+
+
 def _check_sensor(sensor, names, device, opd_step=1e-9):
     sensor.train()
     opd = _opd(device, Nres=sensor.Nres).requires_grad_()
     n = sensor(opd).shape[-1]
     weights = torch.rand(n, n, device=device)
-    loss = lambda: (sensor(opd).double() * weights).sum()  # noqa: E731
+    loss = lambda: _weighted_sum_f64(sensor(opd), weights)  # noqa: E731
     _directional_check(loss, opd, opd_step)
     for name in names:
         parameter = sensor.get_parameter(name)
@@ -174,7 +178,7 @@ def test_learnable_set_mask_gradient_is_a_finite_difference(device):
 
     def loss():
         generator(wfs)
-        return (wfs.Propagator(opd).double() * weights).sum()
+        return _weighted_sum_f64(wfs.Propagator(opd), weights)
 
     _directional_check(loss, generator.basePhaseMask, 1e-3)
 
@@ -204,6 +208,6 @@ def test_companion_gradients_are_finite_differences(device):
     camera.AddCompanions([Companion(**values)])
     opd = _opd(device)
     weights = torch.rand(camera.fov_pix, camera.fov_pix, device=device)
-    loss = lambda: (camera(opd).double() * weights).sum()  # noqa: E731
+    loss = lambda: _weighted_sum_f64(camera(opd), weights)  # noqa: E731
     for name, step in (("separation", 1e-3 * lambda_d), ("angle", 0.1), ("contrast", 1e-3)):
         _directional_check(loss, values[name], step)

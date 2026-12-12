@@ -199,7 +199,9 @@ class PSFModel:
         self.delayFrames = LoopParams["delayFrames"]
 
         # Science wavelength or band (default: the WFS's), sorted ascending
-        wl = torch.as_tensor(PSFParams.get("Wavelength", WFSParams["Wavelength"]), dtype=torch.float64).reshape(-1)
+        wl = PSFParams.get("Wavelength", WFSParams["Wavelength"])
+        wl = (wl.detach().cpu().double() if isinstance(wl, torch.Tensor)
+              else torch.as_tensor(wl, dtype=torch.float64)).reshape(-1)
         if wl.numel() == 0 or not torch.all(wl > 0):
             raise ValueError(f"PSFParams['Wavelength'] must be positive, got {PSFParams.get('Wavelength')}")
         wl = torch.sort(wl).values
@@ -209,8 +211,8 @@ class PSFModel:
         self.wavelength = float(wl[0])
         self.wavenumber = 2 * np.pi / self.wavelength
         # lambda_min / lambda per channel: its DFT scale onto the lambda_min pixels
-        self._band_scale64 = (wl[0] / wl).to(device)
-        self.band_scale = self._band_scale64.to(torch.float32)
+        self._band_scale64 = wl[0] / wl
+        self.band_scale = self._band_scale64.to(torch.float32).to(device)
         self._band_kernels = {}
 
         # WFS sensing wavelength (band centre for a polychromatic WFS), used only
@@ -554,10 +556,10 @@ class PSFModel:
         monochromatic path. Cached per (N, n)."""
         key = (N, n)
         if key not in self._band_kernels:
-            k = torch.arange(n, device=self.device, dtype=torch.float64) - n // 2
-            j = ((torch.arange(N, device=self.device) + N // 2) % N - N // 2).double()
+            k = torch.arange(n, dtype=torch.float64) - n // 2
+            j = ((torch.arange(N) + N // 2) % N - N // 2).double()
             angle = -2 * np.pi * self._band_scale64.view(-1, 1, 1) * k.view(1, -1, 1) * j.view(1, 1, -1) / N
-            self._band_kernels[key] = torch.polar(torch.ones_like(angle), angle).to(torch.complex64)
+            self._band_kernels[key] = torch.polar(torch.ones_like(angle), angle).to(torch.complex64).to(self.device)
         return self._band_kernels[key]
 
     def _Peak(self, otf):

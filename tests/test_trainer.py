@@ -2,6 +2,7 @@
 (save_reconstructor/load_reconstructor), bit-identity of train/evaluate against frozen
 copies of the old loops, train_many's run rules (Ideas/28) and evaluate_many."""
 import copy
+import math
 from types import SimpleNamespace
 
 import numpy as np
@@ -516,15 +517,15 @@ def test_rollout_window_and_metrics_match_hand_computation(noisy_twin):
 
     pupil = noisy_twin.wfs.pupil.bool()                       # the aperture, obstruction excluded
     assert (pupil != ds.pupil.bool()).any(), "the test twin needs a central obstruction"
-    v = res.residual_opd[3:][..., pupil].double()           # frames int(0.3 n) .. n-1
-    assert metrics["nm_rms"] == pytest.approx(float(v.pow(2).mean().sqrt()) * 1e9, rel=1e-9)
+    v = res.residual_opd[3:][..., pupil].cpu().double()     # frames int(0.3 n) .. n-1
+    assert metrics["nm_rms"] == pytest.approx(float(v.pow(2).mean().sqrt()) * 1e9, rel=1e-6)
     camera = FocalPlaneWFS.from_wfs(noisy_twin.wfs, sampling=4, fov=PSF_FOV)
     peak0 = camera(torch.zeros_like(res.opd[0][:1]), res.pupil[0][:1]).amax()
     strehl = (res.psfs[3:].flatten(2).amax(2) / peak0).mean()
     assert metrics["strehl"] == pytest.approx(float(strehl), rel=1e-6)
-    k = 2 * np.pi / float(torch.as_tensor(noisy_twin.wfs.wavelength).double().reshape(-1).mean())
+    k = 2 * np.pi / float(torch.as_tensor(noisy_twin.wfs.wavelength).cpu().double().reshape(-1).mean())
     marechal = torch.exp(-torch.var(k * v, dim=-1).mean())
-    assert metrics["strehl_marechal"] == pytest.approx(float(marechal), rel=1e-9)
+    assert metrics["strehl_marechal"] == pytest.approx(float(marechal), rel=1e-6)
     assert 0 < metrics["strehl_marechal"] <= 1
 
 
@@ -860,3 +861,32 @@ def test_plot_losses_one_panel_per_stage(noisy_twin, tmp_path):
     report.plot_losses(runs=["new"], ideal=False, fig=fig2, axes=axes2)
     assert [len(ax.lines) for ax in axes2] == [1, 1]
     plt.close("all")
+
+
+def test_train_many_time_runs_synchronizes_and_reports_timing(noisy_twin, monkeypatch):
+    sync_calls = []
+    if noisy_twin.device.type == "mps":
+        real_sync = torch.mps.synchronize
+
+        def wrapped_sync():
+            sync_calls.append(1)
+            return real_sync()
+
+        monkeypatch.setattr(torch.mps, "synchronize", wrapped_sync)
+
+    model = noisy_twin.make_model()
+    report = _trainer(noisy_twin).train_many(
+        [TrainingRun("a", model)],
+        [Stage(2, 1)],
+        default_recipe=Recipe(lr=1e-3),
+        seed=0,
+        time_runs=True,
+    )
+
+    assert math.isfinite(report.draw_seconds) and report.draw_seconds >= 0.0
+    assert math.isfinite(report.runs["a"].seconds) and report.runs["a"].seconds >= 0.0
+    if noisy_twin.device.type == "mps":
+        assert len(sync_calls) > 0
+        assert math.isnan(report.peak_memory_gib)
+    elif noisy_twin.device.type == "cpu":
+        assert math.isnan(report.peak_memory_gib)

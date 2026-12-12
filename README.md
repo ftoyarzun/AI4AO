@@ -115,12 +115,15 @@ python -m pip install --upgrade pip setuptools wheel typing-extensions
 
 Install PyTorch. For a specific CUDA build, install it first following the
 instructions for your platform at
-<https://pytorch.org/get-started/locally/> (CUDA is strongly recommended):
+<https://pytorch.org/get-started/locally/> (CUDA or Apple Silicon MPS is recommended):
 
 ```bash
 # example -- pick the command for your platform/CUDA from the link above
 python -m pip install torch --index-url https://download.pytorch.org/whl/cu124
 ```
+
+On Apple Silicon Macs, the default PyTorch wheel includes Metal (`mps`) support
+(requires PyTorch >= 2.15).
 
 Then clone and install AI4AO:
 
@@ -163,9 +166,11 @@ What changed that you may need to act on:
 - **`TwinCalibrator.save()` / `load()`** now default `data_dir` to that data
   directory (was `"../Data"`, relative to the working directory). Pass
   `data_dir=...` explicitly if you relied on the old default.
-- **CPU.** The simulation, calibration and training now run without a GPU with
-  no code edits — `device` auto-selects, and CUDA-only optimizer paths are
-  gated. (`AI4AO/DAO_Utils.py`'s TensorRT inference is still GPU-only.)
+- **CPU & Apple Silicon (MPS).** The simulation, calibration and training run
+  across CUDA, Apple Silicon Metal (`"mps"`), and CPU with no code edits —
+  `default_device()` auto-selects `"cuda"`, then `"mps"`, then `"cpu"`, and
+  fused optimizer paths are gated automatically via `fused_optimizer_supported`.
+  (`AI4AO/DAO_Utils.py`'s TensorRT inference is still CUDA-only.)
 - **Notebooks.** The tutorial notebooks' `device = ...` and `PATH = ...` cells
   were rewritten; if you have local edits to them, expect merge conflicts
   there.
@@ -191,8 +196,8 @@ Tests marked `slow` exercise `Trainer.train`/`evaluate` or
 pytest tests/ -m "not slow"
 ```
 
-By default tests run on CPU; set `AI4AO_TEST_DEVICE=cuda` to run on GPU
-instead.
+By default tests run on CPU; set `AI4AO_TEST_DEVICE=cuda` or
+`AI4AO_TEST_DEVICE=mps` to run on a CUDA or Apple Silicon GPU instead.
 
 ## License
 

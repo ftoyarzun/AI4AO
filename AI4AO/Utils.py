@@ -68,7 +68,8 @@ def band_centre(wavelength):
     >>> round(band_centre([600e-9, 650e-9, 800e-9]) * 1e9, 6)
     700.0
     """
-    w = torch.as_tensor(wavelength, dtype=torch.float64).reshape(-1)
+    w = (wavelength.detach().cpu().double() if isinstance(wavelength, torch.Tensor)
+         else torch.as_tensor(wavelength, dtype=torch.float64)).reshape(-1)
     if w.numel() == 0 or not torch.all(w > 0):
         raise ValueError(f"wavelength must be positive and non-empty, got {wavelength!r}")
     return float((w.min() + w.max()) / 2)
@@ -107,14 +108,28 @@ class DelayLine:
         return (1 - self.frac) * self._at(self.k) + self.frac * self._at(self.k + 1)
 
 
-def fused_optimizer_supported(device):
+def default_device() -> str:
+    """Return the preferred compute device available on this machine.
+
+    Prefers ``"cuda"`` when CUDA is available, then ``"mps"`` on Apple Silicon
+    Metal, and falls back to ``"cpu"``.
+    """
+    if torch.cuda.is_available():
+        return "cuda"
+    if hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
+        return "mps"
+    return "cpu"
+
+
+def fused_optimizer_supported(device) -> bool:
     """Whether the `fused=True` fast path (AdamW, ...) can be used on `device`.
 
-    torch's fused optimizer kernels require every parameter to live on CUDA;
-    passing `fused=True` with CPU tensors raises. Callers should gate the flag
-    on this so the same code runs on a CPU-only machine.
+    torch's fused optimizer kernels are accelerated on CUDA and Apple Silicon
+    MPS (PyTorch >= 2.15), whereas CPU returns ``False``. Callers should gate
+    the flag on this so the same code runs cleanly across CUDA, MPS, and
+    CPU-only machines.
     """
-    return torch.device(device).type == "cuda"
+    return torch.device(device).type in ("cuda", "mps")
 
 
 def set_frozen(module, frozen):
@@ -264,7 +279,7 @@ def estimate_psf_sampling(psf):
     Raises ValueError below Nyquist (sampling < 2), where the support aliases,
     or when too few rings lie between 0.1 and the noise floor.
     """
-    psf = torch.as_tensor(psf, dtype=torch.float64)
+    psf = psf.detach().cpu().double() if isinstance(psf, torch.Tensor) else torch.as_tensor(psf, dtype=torch.float64)
     if psf.dim() != 2 or psf.shape[0] != psf.shape[1]:
         raise ValueError(f"estimate_psf_sampling expects a square 2-D image, got shape {tuple(psf.shape)}")
     N = psf.shape[-1]

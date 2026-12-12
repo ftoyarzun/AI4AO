@@ -126,50 +126,35 @@ def _as_plane_mask(mask, name):
 def AreaResample(psf_sim, scale, Npix_out):
     """Area-integrating resample of each wavelength channel of psf_sim
     (..., Nwavelength, Npix_sim, Npix_sim) onto a centered Npix_out grid whose
-    pixels are `scale` (shape (Nwavelength,), >= 1) sim pixels wide.
+    pixels are ``scale`` (shape (Nwavelength,), >= 1) sim pixels wide.
 
-    Each output pixel gets the integral of the sim image over its footprint
-    (treating sim pixels as constant-valued squares), so every channel keeps
-    its flux and decimation doesn't alias -- unlike bilinear point-sampling,
-    which picks up one sim pixel's worth of intensity per output pixel.
-    Implemented with a summed-area table: bilinear interpolation of the
-    cumulative integral is exact for piecewise-constant pixels, so one
-    grid_sample at the output pixel *edges* plus a 2x2 difference gives the
-    exact footprint integrals, fully vectorized and differentiable w.r.t.
-    both the image and `scale`. The table is built in float64 because the
-    corner differences of a cumulative sum would otherwise lose the faint
-    PSF wings to float32 cancellation.
+    Each output pixel receives the integral of the piecewise-constant sim
+    image over its 2-D rectangular footprint, centered on the ``fftshift``
+    optical axis ``N // 2`` on both grids, so every channel conserves flux
+    without aliasing (unlike bilinear point-sampling). Because each 2-D
+    footprint factors into row and column intervals, the integral is evaluated
+    as a separable product of non-negative 1-D pixel-overlap matrices
+    ``W @ psf @ W^T`` in ``psf_sim.dtype`` on ``psf_sim.device``. This stays
+    fully vectorized and differentiable w.r.t. both ``psf_sim`` and ``scale``,
+    and avoids ``float32`` subtractive cancellation in faint PSF wings because
+    all overlap weights are non-negative.
     """
     lead_shape = psf_sim.shape[:-3]
     Nwave, Npix_sim = psf_sim.shape[-3], psf_sim.shape[-1]
-    flat = psf_sim.reshape(-1, Nwave, Npix_sim, Npix_sim).double()
-    B = flat.shape[0]
-
-    # sat[..., a, b] = sum of pixels [0, a) x [0, b): the integral up to sim
-    # coordinate a - 0.5 (pixel i spans [i - 0.5, i + 0.5]).
-    sat = torch.nn.functional.pad(flat.cumsum(dim=-2).cumsum(dim=-1), (1, 0, 1, 0))
-
-    # Output pixel edges, in sim coordinates. fftshift puts the optical axis
-    # (zero frequency) at index N // 2, not the geometric center (N - 1) / 2,
-    # so scale about N // 2 on both grids to keep every channel on-axis.
-    k = torch.arange(Npix_out + 1, device=psf_sim.device, dtype=torch.float64)
-    edges = Npix_sim // 2 + (k.view(1, -1) - Npix_out // 2 - 0.5) * scale.double().view(-1, 1)  # (Nwavelength, Npix_out + 1)
-    # sat index a = edge + 0.5; align_corners=True maps index 0..Npix_sim to [-1, 1].
-    # Border padding is exact outside the table: the integral stops growing.
-    norm = 2 * (edges + 0.5) / Npix_sim - 1
-    grid = torch.stack([
-        norm.unsqueeze(1).expand(-1, Npix_out + 1, -1),  # x varies along the last axis
-        norm.unsqueeze(2).expand(-1, -1, Npix_out + 1),  # y varies along rows
-    ], dim=-1)  # (Nwavelength, Npix_out + 1, Npix_out + 1, 2)
-
-    corners = torch.nn.functional.grid_sample(
-        sat.reshape(B * Nwave, 1, Npix_sim + 1, Npix_sim + 1),
-        grid.unsqueeze(0).expand(B, -1, -1, -1, -1).reshape(B * Nwave, Npix_out + 1, Npix_out + 1, 2),
-        mode="bilinear", align_corners=True, padding_mode="border",
-    ).reshape(B, Nwave, Npix_out + 1, Npix_out + 1)
-
-    out = corners[..., 1:, 1:] - corners[..., :-1, 1:] - corners[..., 1:, :-1] + corners[..., :-1, :-1]
-    return out.to(psf_sim.dtype).reshape(*lead_shape, Nwave, Npix_out, Npix_out)
+    flat = psf_sim.reshape(-1, Nwave, Npix_sim, Npix_sim)
+    k = torch.arange(Npix_out + 1, device=psf_sim.device, dtype=psf_sim.dtype)
+    edges = (
+        Npix_sim // 2
+        + (k.view(1, -1) - Npix_out // 2 - 0.5)
+        * scale.to(dtype=psf_sim.dtype).view(-1, 1)
+    ).clamp(-0.5, Npix_sim - 0.5)
+    i = torch.arange(Npix_sim, device=psf_sim.device, dtype=psf_sim.dtype).view(1, 1, -1)
+    W = (
+        torch.minimum(edges[:, 1:, None], i + 0.5)
+        - torch.maximum(edges[:, :-1, None], i - 0.5)
+    ).clamp_min(0.0)
+    out = W.unsqueeze(0) @ flat @ W.unsqueeze(0).transpose(-1, -2)
+    return out.reshape(*lead_shape, Nwave, Npix_out, Npix_out)
 
 
 def FFTGridSize(Nres, sampling):

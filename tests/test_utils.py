@@ -282,6 +282,7 @@ def test_estimate_psf_sampling_recovers_sampling(device, k, crop_fraction):
     sampling = (48 + 2 * k) / 48                    # exactly what the camera's FFT produces
     crop = None if crop_fraction is None else int(crop_fraction * sampling * 48)
     estimate = estimate_psf_sampling(_noisy_psf(sampling, device, crop=crop))
+    assert isinstance(estimate, float)
     assert estimate == pytest.approx(sampling, rel=0.01)
 
 
@@ -430,10 +431,13 @@ def test_center_psf_second_step_rejects_distant_source():
 # band_centre and a band-valued WFSParams["Wavelength"] (RepoReview 2026-12-01 PHY-13)
 # ---------------------------------------------------------------------------
 
-def test_band_centre_scalar_is_exact_and_band_is_min_max_mean():
+def test_band_centre_scalar_is_exact_and_band_is_min_max_mean(device):
     from AI4AO.Utils import band_centre
     assert band_centre(635e-9) == 635e-9
     assert band_centre(torch.tensor([800e-9, 600e-9, 650e-9])) == pytest.approx(700e-9, rel=1e-12)
+    on_dev = band_centre(torch.tensor([600e-9, 800e-9], device=device))
+    assert isinstance(on_dev, float)
+    assert on_dev == pytest.approx(700e-9, rel=1e-6)
     with pytest.raises(ValueError):
         band_centre([])
     with pytest.raises(ValueError):
@@ -478,3 +482,44 @@ def test_datasets_refuse_the_wind_in_loop_params(tiny_wfs_params, tiny_atmos_par
     for cls in (PhaseDataset, InfinitePhaseScreen):
         with pytest.raises(ValueError, match=r"AtmosParams\[\"windSpeedVector\"\]"):
             cls(tiny_wfs_params(), tiny_atmos_params, loop, tiny_dm_params, device)
+
+
+# ---------------------------------------------------------------------------
+# default_device / fused_optimizer_supported
+# ---------------------------------------------------------------------------
+
+def test_default_device_precedence(monkeypatch):
+    import AI4AO
+    from AI4AO.Utils import default_device
+
+    assert AI4AO.default_device is default_device
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.backends.mps, "is_available", lambda: True)
+    assert default_device() == "cuda"
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    monkeypatch.setattr(torch.backends.mps, "is_available", lambda: True)
+    assert default_device() == "mps"
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    monkeypatch.setattr(torch.backends.mps, "is_available", lambda: False)
+    assert default_device() == "cpu"
+
+
+def test_fused_optimizer_supported(device):
+    from AI4AO.Utils import fused_optimizer_supported
+
+    assert fused_optimizer_supported("cpu") is False
+    assert fused_optimizer_supported(torch.device("cpu")) is False
+    assert fused_optimizer_supported("cuda") is True
+    assert fused_optimizer_supported("cuda:0") is True
+    assert fused_optimizer_supported("mps") is True
+
+    if device.type == "mps":
+        p = torch.nn.Parameter(torch.ones(4, device=device))
+        opt = torch.optim.AdamW([p], lr=1e-2, fused=True)
+        loss = (p ** 2).sum()
+        loss.backward()
+        opt.step()
+        assert torch.isfinite(p).all()

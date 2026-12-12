@@ -10,8 +10,9 @@ von Karman value. This class keeps PhaseDataset's constructor, batch dict and
 public attributes, but generates the layers with the engine designed in
 Ideas/16-infinite-frozen-flow.md (prototype: prototyping/InfiniteFrozenFlow.ipynb):
 
-- Frozen flow by an accumulated float64 displacement s(t) = sum v dt, as an
-  exact Fourier shift (any sub-pixel value).
+- Frozen flow by an accumulated int64 subpixel displacement s(t) = sum v dt
+  (in 1 / 2^36 pixel quanta, reduced modulo each level's exact integer torus
+  period), as an exact Fourier shift (any sub-pixel value).
 - Multi-scale screens ("subharmonic levels"): a full-resolution FFT torus
   with a square hole of (2 m + 1)^2 central frequency cells, filled by
   `subharmonicLevels` coarser lattices (q times finer frequency cells per
@@ -59,6 +60,12 @@ from .PSD import (  # noqa: F401
     DrawAOParameters,
     VonKarmanPSD,
 )
+
+
+# Subpixel quanta per pixel (self.px) for exact int64 displacement accumulation.
+# 2^36 quanta/px gives ~1.45e-11 px resolution and >2,600 km travel before int64
+# overflow, and makes every level's R_l, L_l = 2 R_l, and 3 R_l exact integers.
+_SUBPIXEL = 1 << 36
 
 
 def FFTFriendlyOdd(n):
@@ -392,11 +399,12 @@ class InfinitePhaseScreen(Dataset):
     # State, with nL layers, B = Nphases, 3 crossfaded screens per level and
     # nPSD = 2 only for closed loop + scintillation (residual and open-loop
     # atmosphere driven by the same noise), else 1:
-    #   s (nL, B, 2) float64 displacement (m); wind, windDirection (nL, B, 2)
+    #   s (nL, B, 2) and p (nL, B) int64 displacements in _SUBPIXEL quanta/px;
+    #   wind, windDirection (nL, B, 2) float32 on self.device
     #   level 0 (FFT torus):  coefficients0 (nPSD, 3, nL, B, N0, N0), amplitude0 (nPSD, nL, B, N0, N0)
     #   coarse levels, stacked (all Nc x Nc), level axis first so the transforms batch over it:
     #       coarseCoefficients (nC, nPSD, 3, nL, B, Nc, Nc), coarseAmplitude (nC, nPSD, nL, B, Nc, Nc)
-    #   passages (nLevels, 3, nL, B): blend period each screen was last drawn for
+    #   passages (nLevels, 3, nL, B) int64: blend period each screen was last drawn for
 
     def BuildLevels(self, stepPx):
         """
@@ -404,10 +412,13 @@ class InfinitePhaseScreen(Dataset):
         `stepPx` pixels per frame (cached). Returns a dict with::
 
             levels: list of per-level dicts -- index, L (torus side, m),
-                R = L / 2, N, f1d (N,) float64 1/m (FFT order for level 0),
+                R = L / 2, N, scalePx (torus side in pixels, exact odd int),
+                f1d (N,) float32 1/m (FFT order for level 0),
                 keep (N, N) bool (the lattice points this level carries)
-            sides: (nLevels,) float64 torus sides
-            coarseFreq: (nC, Nc) float64 coarse-level frequencies (None if nC = 0)
+            sides: (nLevels,) float32 torus sides (m)
+            halfSidesQ: (nLevels,) int64 half-sides R_l in subpixel quanta
+            sidesQ: (nLevels,) int64 torus sides L_l = 2 R_l in subpixel quanta
+            coarseFreq: (nC, Nc) float32 coarse-level frequencies (None if nC = 0)
             coarseET: (nC, Nc, outputSize) complex64, E^T with E[n, a] = exp(2 pi i x_n f_a)
             coarseK: (nC, 2 Nc, outputSize) float32, [Re E, -Im E]^T interleaved, so that
                 view_as_real(H) @ coarseK = Re(H E^T) for complex H
@@ -422,32 +433,55 @@ class InfinitePhaseScreen(Dataset):
         visiblePx = math.ceil(self.visibleWidth / self.px)
         N = FFTFriendlyOdd(max(self.outputSize, 2 * (visiblePx + stepPx + 1) + 1))  # R0 >= visible + one step
         L = N * self.px
+        scalePx = N
         nLevels = None if self.subharmonicLevels is None else self.subharmonicLevels + 1
         L0Max = max(self.L0Range)
         levels = []
+        f1d_64_list = []
         while True:
             index = len(levels)
             last = (index == nLevels - 1) if nLevels is not None else (index > 0 and L >= 3 * L0Max)
-            i = torch.arange(N, device=self.device) - N // 2
+            i64 = torch.arange(N, dtype=torch.int64) - N // 2
             if index == 0:
-                i = torch.fft.ifftshift(i)  # level 0 is evaluated by FFT: coefficients in FFT order
-            I, J = torch.meshgrid(i, i, indexing="ij")
+                i64 = torch.fft.ifftshift(i64)  # level 0 is evaluated by FFT: coefficients in FFT order
+            I, J = torch.meshgrid(i64, i64, indexing="ij")
             keep = (I != 0) | (J != 0)
             if not last:
                 keep &= torch.maximum(I.abs(), J.abs()) > hole
-            levels.append({"index": index, "L": L, "R": L / 2, "N": N, "f1d": i.double() / L, "keep": keep})
+            f1d_64 = i64.double() / L
+            f1d_64_list.append(f1d_64)
+            levels.append({
+                "index": index,
+                "L": L,
+                "R": L / 2,
+                "N": N,
+                "scalePx": scalePx,
+                "f1d": f1d_64.float().to(self.device),
+                "keep": keep.to(self.device),
+            })
             if last:
                 break
-            L, N = L * q, (2 * hole + 1) * q
+            L, N, scalePx = L * q, (2 * hole + 1) * q, scalePx * q
 
-        geometry = {"levels": levels,
-                    "sides": torch.tensor([level["L"] for level in levels], dtype=torch.float64, device=self.device),
-                    "coarseFreq": None, "coarseET": None, "coarseK": None}
+        halfSidesQ = torch.tensor(
+            [level["scalePx"] * (_SUBPIXEL // 2) for level in levels],
+            dtype=torch.int64,
+            device=self.device,
+        )
+        geometry = {
+            "levels": levels,
+            "sides": torch.tensor([level["L"] for level in levels], dtype=torch.float32, device=self.device),
+            "halfSidesQ": halfSidesQ,
+            "sidesQ": 2 * halfSidesQ,
+            "coarseFreq": None,
+            "coarseET": None,
+            "coarseK": None,
+        }
         if len(levels) > 1:
-            x = torch.arange(self.outputSize, device=self.device, dtype=torch.float64) * self.px
-            f = torch.stack([level["f1d"] for level in levels[1:]])
-            E = torch.exp(2j * math.pi * x[:, None] * f[:, None, :]).to(torch.complex64)  # (nC, n, Nc)
-            geometry["coarseFreq"] = f
+            x64 = torch.arange(self.outputSize, dtype=torch.float64) * self.px
+            f64 = torch.stack(f1d_64_list[1:])
+            E = torch.exp(2j * math.pi * x64[:, None] * f64[:, None, :]).to(torch.complex64).to(self.device)  # (nC, n, Nc)
+            geometry["coarseFreq"] = f64.float().to(self.device)
             geometry["coarseET"] = E.transpose(-1, -2).contiguous()
             geometry["coarseK"] = torch.stack([E.real, -E.imag], -1).flatten(-2).transpose(-1, -2).contiguous()
         self._levelCache[key] = geometry
@@ -461,22 +495,36 @@ class InfinitePhaseScreen(Dataset):
     def ResetScreens(self):
         """Size the levels for the current winds, draw every screen and set s = 0."""
         wind = torch.stack((self.windSpeedVector_x, self.windSpeedVector_y), -1).reshape(self.nLayers, self.Nphases, 2)
-        self.wind = wind.double()
-        speed = self.wind.norm(dim=-1, keepdim=True)
-        default = torch.tensor([1.0, 0.0], device=self.device, dtype=torch.float64)
-        self.windDirection = torch.where(speed > 0, self.wind / speed.clamp_min(1e-300), default)
-        self.s = torch.zeros_like(self.wind)  # accumulated displacement (m), float64
+        wind64 = wind.detach().cpu().double()
+        speed64 = wind64.norm(dim=-1, keepdim=True)
+        wdir64 = torch.where(
+            speed64 > 0,
+            wind64 / speed64.clamp_min(1e-300),
+            torch.tensor([1.0, 0.0], dtype=torch.float64),
+        )
+        q_per_m = _SUBPIXEL / self.px
+        self.wind = wind
+        self.windDirection = wdir64.float().to(self.device)
+        self.windStep = torch.round(wind64 * (self.dt * q_per_m)).to(torch.int64).to(self.device)
+        self.alongWindStep = torch.round((wind64 * wdir64).sum(-1) * (self.dt * q_per_m)).to(torch.int64).to(self.device)
+        edge0 = self.visibleCenter * wdir64.sum(-1) - self.visibleWidth / 2
+        self.visibleEdge0 = torch.round(edge0 * q_per_m).to(torch.int64).to(self.device)
+        self.visibleWidthQ = round(self.visibleWidth * q_per_m)
+        self.s = torch.zeros_like(self.windStep)          # accumulated displacement in _SUBPIXEL quanta/px
+        self.p = torch.zeros_like(self.alongWindStep)     # accumulated along-wind displacement in quanta
 
-        geometry = self.BuildLevels(math.ceil(speed.max().item() * self.dt / self.px))
+        geometry = self.BuildLevels(math.ceil(speed64.max().item() * self.dt / self.px))
         self.levels = geometry["levels"]
         self.levelSides = geometry["sides"]
+        self.levelHalfSidesQ = geometry["halfSidesQ"]
+        self.levelSidesQ = geometry["sidesQ"]
         self.coarseFreq, self.coarseET, self.coarseK = geometry["coarseFreq"], geometry["coarseET"], geometry["coarseK"]
         self.nCoarse = len(self.levels) - 1
 
         nPSD = 2 if (self.useScintillation and self.generateClosedLoop) else 1
         amplitudes = []
         for level in self.levels:
-            f = level["f1d"].float()
+            f = level["f1d"]
             FX, FY = torch.meshgrid(f, f, indexing="ij")
             total, atmosphere = self.ResidualOPDPSD(FX, FY)
             psds = torch.stack([total, atmosphere.expand_as(total)][:nPSD])  # (nPSD, nL, B, N, N)
@@ -502,7 +550,7 @@ class InfinitePhaseScreen(Dataset):
             self.boilingTimes = torch.empty(self.Nphases, device=self.device).uniform_(low, high)
             rho = []
             for level in self.levels:
-                f = level["f1d"].float()
+                f = level["f1d"]
                 FX, FY = torch.meshgrid(f, f, indexing="ij")
                 rate = (torch.sqrt(FX**2 + FY**2) * self.D) ** (2 / 3) / self.boilingTimes.reshape(-1, 1, 1)
                 rho.append(torch.exp(-self.dt * rate))  # (B, N, N)
@@ -521,19 +569,20 @@ class InfinitePhaseScreen(Dataset):
         """
         For each level and screen: is the screen's weight zero over the whole
         visible region, and which blend period (passage) is the region in?
-        Both (nLevels, 3, nL, B), from the unwrapped float64 displacement.
+        Both (nLevels, 3, nL, B), from the unwrapped int64 subpixel displacement.
         """
-        R = (self.levelSides / 2).reshape(-1, 1, 1, 1)
-        p = (self.s * self.windDirection).sum(-1)
-        edge = self.visibleCenter * self.windDirection.sum(-1) - p - self.visibleWidth / 2  # along-wind start (m)
-        a = edge / R - torch.arange(3, device=self.device, dtype=torch.float64).reshape(1, 3, 1, 1)
-        r = torch.remainder(a, 3)
-        return (r >= 2) & (r + self.visibleWidth / R <= 3), torch.floor(a / 3)
+        R = self.levelHalfSidesQ.reshape(-1, 1, 1, 1)
+        period = 3 * R
+        k = torch.arange(3, device=self.device, dtype=torch.int64).reshape(1, 3, 1, 1)
+        a = (self.visibleEdge0 - self.p)[None, None] - k * R
+        r = torch.remainder(a, period)
+        return (r >= 2 * R) & (r + self.visibleWidthQ <= period), torch.div(a, period, rounding_mode="floor")
 
     @torch.no_grad()
     def AdvanceFrame(self):
-        """s += v dt, redraw the screens that just became invisible, then boil."""
-        self.s = self.s + self.wind * self.dt
+        """Advance s and p by one frame in exact int64 quanta, redraw invisible screens, then boil."""
+        self.s = self.s + self.windStep
+        self.p = self.p + self.alongWindStep
         self.frame += 1
 
         zero, passage = self.WindowState()
@@ -569,7 +618,7 @@ class InfinitePhaseScreen(Dataset):
 
     @staticmethod
     def PhaseRamps(f, s):
-        """exp(-2 pi i f s_x) and exp(-2 pi i f s_y): f (..., 1, 1, N) float64, s (..., nL, B, 2) float64
+        """exp(-2 pi i f s_x) and exp(-2 pi i f s_y): f (..., 1, 1, N) float32, s (..., nL, B, 2) float32
         -> two (..., nL, B, N) complex64 ramps, along dims -2 and -1."""
         return (torch.exp(-2j * math.pi * f * s[..., 0:1]).to(torch.complex64),
                 torch.exp(-2j * math.pi * f * s[..., 1:2]).to(torch.complex64))
@@ -580,17 +629,17 @@ class InfinitePhaseScreen(Dataset):
         # Everything below is evaluated on the transposed grid (both transforms then end on a
         # contiguous axis) and transposed back once at the end.
         n = self.outputSize
-        ux = self.windDirection[..., 0].float()[..., None, None]
-        uy = self.windDirection[..., 1].float()[..., None, None]
+        ux = self.windDirection[..., 0][..., None, None]
+        uy = self.windDirection[..., 1][..., None, None]
         xiT = self.Y * ux + self.X * uy                                  # along-wind coordinate at [m, n] = (x_n, y_m)
-        sides = self.levelSides
-        p = torch.remainder((self.s * self.windDirection).sum(-1), 1.5 * sides[:, None, None]).float()  # mod 3R
-        R = (sides / 2).float()
-        s = torch.remainder(self.s, sides[:, None, None, None])          # a shift by L is the identity on a torus
+        q_to_m = self.px / _SUBPIXEL
+        p = torch.remainder(self.p[None], 3 * self.levelHalfSidesQ[:, None, None]).float() * q_to_m  # mod 3R
+        R = self.levelSides / 2
+        s = torch.remainder(self.s[None], self.levelSidesQ[:, None, None, None]).float() * q_to_m    # mod L
 
         # Level 0: pruned inverse FFT (no 1/N scaling) -- transform along f_y, keep the n output
         # columns, apply the f_x ramp while transposing, then transform along f_x.
-        phaseX, phaseY = self.PhaseRamps(self.levels[0]["f1d"], s[0])  # (nL, B, N0)
+        phaseX, phaseY = self.PhaseRamps(self.levels[0]["f1d"], s[0])    # (nL, B, N0)
         G = torch.fft.ifft(self.coefficients0 * phaseY[..., None, :], dim=-1, norm="forward")[..., :n]
         G = G.transpose(-1, -2) * phaseX[..., None, :]                   # (nPSD, 3, nL, B, n, N0)
         fieldT = torch.fft.ifft(G, dim=-1, norm="forward")[..., :n].real
