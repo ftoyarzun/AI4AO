@@ -1,6 +1,6 @@
 """Closed-loop training and evaluation of reconstructors on a frozen AO twin.
 
-Two loops, both over several networks on shared conditions (Ideas/19):
+Two loops, both over several networks on shared conditions (Ideas/implemented/19):
 
 - `Trainer.train_many(runs, stages, ...)`: trains every `TrainingRun` on the same
   draws, stage by stage. The atmosphere and the first closed-loop iteration's frames
@@ -97,7 +97,7 @@ def make_scheduler(optimizer, recipe, total_steps):
     recipe.warmup_frac of the stage (peak lr on the last warm-up step), then cosine
     decay to final_factor x lr, reached at the end of the stage, one step after the
     last one (the schedule of prototyping/SearchingForABetterCNN/common.py, which
-    produced the Ideas/18 numbers). Applied to every parameter group."""
+    produced the Ideas/implemented/18 numbers). Applied to every parameter group."""
     if recipe.schedule == "constant":
         return None
     if recipe.schedule != "cosine":
@@ -566,7 +566,7 @@ class Trainer:
         statistics, different draws). Every run gets a fresh AdamW (and scheduler) per
         stage from its recipe: continuing a network means new recipes on loaded weights.
 
-        What happens to each run (Ideas/28):
+        What happens to each run (Ideas/implemented/28):
 
         1. Skip: with skip_trained=True, a run whose `output` exists is loaded from it and
            not trained, whatever its `init`. Only the output decides.

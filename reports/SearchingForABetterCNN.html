@@ -72,7 +72,7 @@ svg text{font-family:system-ui,-apple-system,"Segoe UI",sans-serif}
 <tr><td>Stem learning rate</td><td>same as the rest</td><td><b>5× base</b> (own parameter group)</td></tr>
 <tr><td>Optimizer · loss · steps</td><td colspan="2">unchanged: fresh AdamW per stage · ModalMAELoss · 10,000 frames at 1 closed-loop iteration, then 10,000 at 10</td></tr>
 </tbody></table></div>
-<p class="dim">The finalists did not separate the stem factor from the schedule on BestCNN. On the redesigned network, the schedule alone gave −1.5 ± 1.1 nm and the stem factor alone was within noise. Details: <code>Ideas/19-training-good-practices.md</code>.</p>
+<p class="dim">The finalists did not separate the stem factor from the schedule on BestCNN. On the redesigned network, the schedule alone gave −1.5 ± 1.1 nm and the stem factor alone was within noise. Details: <code>Ideas/implemented/19-training-good-practices.md</code>.</p>
 </section>
 
 <section>
@@ -117,7 +117,7 @@ svg text{font-family:system-ui,-apple-system,"Segoe UI",sans-serif}
 <h2>Where things are</h2>
 <ul>
 <li><b>Architecture:</b> <code>AI4AO/PhaseEstimators.py:StemEncoderCNN</code>. The defaults are BestCNN and load <code>Data/BestCNN/BestCNN.pth</code>. The compact model is <code>StemEncoderCNN(4, 190, 42, pupil_centers=wfs.pupil_centers, cross_pupil=True, ceil_pool=True, spatial_head=True, head_channels=32, max_channels=128)</code>. Tests: <code>tests/test_phase_estimators.py</code>.</li>
-<li><b>Write-ups:</b> <code>Ideas/18-SearchingForABetterCNN.md</code> (study) and <code>Ideas/19-training-good-practices.md</code> (recipe and the plan for <code>Trainer.train</code>).</li>
+<li><b>Write-ups:</b> <code>Ideas/implemented/18-SearchingForABetterCNN.md</code> (study) and <code>Ideas/implemented/19-training-good-practices.md</code> (recipe and the plan for <code>Trainer.train</code>).</li>
 <li><b>Checkpoints:</b> <code>Data/SearchingForABetterCNN/</code>, e.g. <code>BestCNN_lr3c_seed{0,1,2}.pth</code>, <code>SEV2_cap128_lr3c_seed{0,1,2}.pth</code>. Existing checkpoints were not modified.</li>
 <li><b>Scripts, logs, raw results and the full iteration report:</b> <code>prototyping/SearchingForABetterCNN/</code> (git-ignored).</li>
 </ul>

@@ -8,7 +8,7 @@ screen. That screen is a torus, so the atmosphere repeats exactly after ``2D/|v|
 and it has no spatial frequencies below 1/(2D), so tip/tilt is ~0.4 of the
 von Karman value. This class keeps PhaseDataset's constructor, batch dict and
 public attributes, but generates the layers with the engine designed in
-Ideas/16-infinite-frozen-flow.md (prototype: prototyping/InfiniteFrozenFlow.ipynb):
+Ideas/implemented/16-infinite-frozen-flow.md (prototype: prototyping/InfiniteFrozenFlow.ipynb):
 
 - Frozen flow by an accumulated int64 subpixel displacement s(t) = sum v dt
   (in 1 / 2^36 pixel quanta, reduced modulo each level's exact integer torus

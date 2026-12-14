@@ -1,6 +1,6 @@
 """Tests for AI4AO.FocalPlaneWFS: the camera whose forward is the PSF, in
 entrance-flux units, and the focal-plane wavefront sensor built on it
-(Ideas/26). The cropping, centering and polychromatic tests were the
+(Ideas/implemented/26). The cropping, centering and polychromatic tests were the
 WFS.GetPSF tests of test_torch_propagator.py before GetPSF was removed; they
 run on both propagations ("mft", the default, and "fft") where the behavior is
 shared."""
@@ -124,7 +124,7 @@ def test_pyramid_f1_field_is_the_camera_psf(device, propagation):
 
 
 # ---------------------------------------------------------------------------
-# MFT camera vs FFT camera (Ideas/26 step 5)
+# MFT camera vs FFT camera (Ideas/implemented/26 step 5)
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("Nres", [12, 13])
@@ -401,7 +401,7 @@ def test_unsorted_band_raises_on_the_fft_camera(device):
 
 
 # ---------------------------------------------------------------------------
-# Focal-plane WFS: P0 masks, the F3 path (Ideas/26 step 5)
+# Focal-plane WFS: P0 masks, the F3 path (Ideas/implemented/26 step 5)
 # ---------------------------------------------------------------------------
 
 def _pupil_ramp(device, Nres=12):

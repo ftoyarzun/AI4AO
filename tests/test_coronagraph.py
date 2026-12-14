@@ -1,5 +1,5 @@
 """Tests for AI4AO.Coronagraph: the apodized-pupil Lyot coronagraph on the
-optical-train backbone (Ideas/26, step 7)."""
+optical-train backbone (Ideas/implemented/26, step 7)."""
 import pytest
 import torch
 

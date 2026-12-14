@@ -8,7 +8,7 @@ class FramePreprocess:
     """
     Turns raw WFS detector frames into the input of a reconstructor network.
 
-    Its settings are the instrument's ``PreprocessParams`` dict (Ideas/27):
+    Its settings are the instrument's ``PreprocessParams`` dict (Ideas/implemented/27):
     ``subtractReference``, ``extractPad``, ``centerNoise``, ``pupilSizeNoise``
     and ``binFactor``. The pupil size and positions come from the WFS, on its
     detector (``wfs.Nres / wfs.detector_binning`` pixels, ``wfs.pupil_centers``).
@@ -42,7 +42,7 @@ class FramePreprocess:
     def __init__(self, PreprocessParams, wfs, device):
         if "Nres" in PreprocessParams:
             raise ValueError("FramePreprocess takes the PreprocessParams dict, not WFSParams "
-                             "(Ideas/27); the pupil size now comes from the WFS")
+                             "(Ideas/implemented/27); the pupil size now comes from the WFS")
         check_params_layout(PreprocessParams, "PreprocessParams")
         self.reference = 1.0
         self.normalization = 1.0

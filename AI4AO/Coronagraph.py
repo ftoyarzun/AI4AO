@@ -1,4 +1,4 @@
-"""Coronagraphs on the optical-train backbone (Ideas/26): an apodizer at P0, an
+"""Coronagraphs on the optical-train backbone (Ideas/implemented/26): an apodizer at P0, an
 occulter at F1 (a component: DotOcculter, ...), a Lyot stop at P2 and the
 camera at F3."""
 import numpy as np

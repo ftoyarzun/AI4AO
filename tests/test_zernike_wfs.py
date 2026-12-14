@@ -386,7 +386,7 @@ def test_gradients_flow_through_chromatic_zernike_mtf(tiny_zernike_wfs_params, d
 
 
 # ---------------------------------------------------------------------------
-# Exact image shifts (MTF path, Ideas/26 decision 14)
+# Exact image shifts (MTF path, Ideas/implemented/26 decision 14)
 # ---------------------------------------------------------------------------
 
 def test_mtf_subpixel_positions_agree_with_fft_path(tiny_zernike_wfs_params, device):

@@ -28,7 +28,7 @@ def PoissonNoise(x):
     )
 
 
-# The four planes of the optical train, in propagation order (Ideas/26):
+# The four planes of the optical train, in propagation order (Ideas/implemented/26):
 # P0 entrance pupil -> hop A -> F1 focal plane -> hop B -> P2 pupil plane -> hop C -> F3 focal plane.
 PLANES = ("P0", "F1", "P2", "F3")
 _HOP_INTO = {"F1": "A", "P2": "B", "F3": "C"}
@@ -173,7 +173,7 @@ def _rebuild_after_load(module, incompatible_keys):
 class WFS(nn.Module):
     """
     Base optical propagator shared by every wavefront sensor: the optical-train
-    backbone of Ideas/26.
+    backbone of Ideas/implemented/26.
 
     Every sensor is a prefix of the same four-plane train,
     ``P0 (entrance pupil) -A-> F1 (focal) -B-> P2 (pupil) -C-> F3 (focal)``.
@@ -234,7 +234,7 @@ class WFS(nn.Module):
             the pupils ``Nres / b``. Propagating on a finer grid than the
             detector samples the phase more finely and lets the detector
             pixels alias the signal, as on a real sensor. Frame
-            preprocessing has its own ``PreprocessParams`` (Ideas/27).
+            preprocessing has its own ``PreprocessParams`` (Ideas/implemented/27).
         device : str or torch.device
             Where the tensors live.
         keep_fields : bool
@@ -561,7 +561,7 @@ class WFS(nn.Module):
         pass
 
     # Pupil-plane sensors normalize each frame to sum 1; focal-plane sensors
-    # (FocalPlaneWFS) keep entrance-flux units (Ideas/26 decision 13).
+    # (FocalPlaneWFS) keep entrance-flux units (Ideas/implemented/26 decision 13).
     normalize_frame = True
 
     def forward(self, opd, pupil = None, collapse_wvl = True):
@@ -893,7 +893,7 @@ class WFS(nn.Module):
         return u
 
     def _CheckChannels(self):
-        """Every plane's mask-channel count must be one shared N, or 1 (Ideas/26 decision 5)."""
+        """Every plane's mask-channel count must be one shared N, or 1 (Ideas/implemented/26 decision 5)."""
         counts = {}
         if self.mask is not None:
             counts["F1"] = self.mask.shape[-3]
@@ -917,7 +917,7 @@ class WFS(nn.Module):
         self.RON = RON
 
     # ------------------------------------------------------------------
-    # Scene: the star plus incoherent companions (Ideas/26 decision 15)
+    # Scene: the star plus incoherent companions (Ideas/implemented/26 decision 15)
     # ------------------------------------------------------------------
 
     def AddCompanions(self, companions):

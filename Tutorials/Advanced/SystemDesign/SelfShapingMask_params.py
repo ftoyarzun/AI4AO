@@ -11,7 +11,7 @@ instrument (no real bench behind it).
 WFSParams/AtmosParams/LoopParams/DMParams are copied verbatim from
 ../Reconstructors/ResidualCNNReconstructor_params.py so results are directly comparable to
 that notebook's own Pyramid conditions, rather than introducing yet another
-incomparable fictional instrument. See Ideas/01-self-shaping-mask.md for the
+incomparable fictional instrument. See Ideas/implemented/01-self-shaping-mask.md for the
 full design discussion.
 """
 
@@ -87,7 +87,7 @@ DMParams = dict(
 ## Training parameters. lr_mask/lr_cnn_A/lr_cnn_B are three separate
 ## optimizers -- the raw, unscaled mask phase, condition A's CNN weights, and
 ## condition B's CNN weights all sit at different scales. MaskUpdatePeriod
-## ("k" in Ideas/01) unifies joint and alternating training: k=1 makes every
+## ("k" in Ideas/implemented/01) unifies joint and alternating training: k=1 makes every
 ## step a true joint mask+CNN update from one shared backward pass; k>1 holds
 ## the mask fixed for k-1 steps between joint updates (genuine alternating).
 TrainParams = dict(

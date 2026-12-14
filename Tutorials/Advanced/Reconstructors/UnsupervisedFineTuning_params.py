@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """
 Parameter file for the unsupervised physics-loss fine-tuning demo
-(UnsupervisedFineTuning.ipynb, see Ideas/08-unsupervised-physics-finetuning.md).
+(UnsupervisedFineTuning.ipynb, see Ideas/implemented/08-unsupervised-physics-finetuning.md).
 Fictional demo instrument (no real bench behind it) -- a single modulated
 Pyramid WFS + DM twin, built fresh in the notebook rather than loaded from a
 saved calibration, since the notebook itself demonstrates a from-scratch
@@ -95,7 +95,7 @@ DMParams = dict(
 TrainParams = dict(
     {
         "lrn_warmstart": 1e-4,  # Phase A: supervised warm start
-        "WarmStartSteps": 3000,  # deliberately short of convergence -- see Ideas/08
+        "WarmStartSteps": 3000,  # deliberately short of convergence -- see Ideas/implemented/08
         "lrn_finetune": 3e-5,  # Phase B: unsupervised physics-loss fine-tune
         "FineTuneSteps": 1500,
         "closed_loop_iterations": 1,  # open-loop, single-frame estimation

@@ -1,4 +1,4 @@
-"""Focal-plane camera and focal-plane wavefront sensor: the PSF is its forward (Ideas/26)."""
+"""Focal-plane camera and focal-plane wavefront sensor: the PSF is its forward (Ideas/implemented/26)."""
 import contextlib
 
 import numpy as np

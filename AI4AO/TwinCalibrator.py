@@ -642,7 +642,7 @@ class TwinCalibrator:
 
     # ------------------------------------------------------------------
     # PSF path (science camera): DM relay geometry and NCPA from PSFs.
-    # Design: Ideas/21-psf-dm-misregistration.md
+    # Design: Ideas/implemented/21-psf-dm-misregistration.md
     # ------------------------------------------------------------------
 
     # DM parameters describing the mirror itself; they are frozen when fitting

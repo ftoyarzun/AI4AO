@@ -3,7 +3,7 @@
 """
 Shared parameter file for the NCPA-estimation notebook (NCPAEstimation.ipynb):
 calibration of the DM misregistration on the science camera and NCPA
-estimation from PSFs. See Ideas/21-psf-dm-misregistration.md. This is a
+estimation from PSFs. See Ideas/implemented/21-psf-dm-misregistration.md. This is a
 fictional demo instrument (no real bench behind it), built purely to
 demonstrate the technique -- the same "no real bench" framing
 ../SystemDesign/TwoStageAO.ipynb and DualSensorFusion.ipynb already use for their own demo twins.
@@ -70,7 +70,7 @@ NCPAParams = dict(
         "ProbeAmplitude": 1.0,        # dimensionless MakeZernikeM2C coefficient -- NOT meters; its
                                        # z carries a 1/wavenumber scaling, so 1.0 is a large
                                        # (~1 rad) poke
-        "NDiversity": 10,             # random diversity commands (Ideas/06 style)
+        "NDiversity": 10,             # random diversity commands (Ideas/superseded/06 style)
         "DiversityAmplitude": 0.3,
         "NCPAModes": 30,              # NCPA basis: the first NCPAModes columns of the Zernike M2C
         "NIterations": 500,

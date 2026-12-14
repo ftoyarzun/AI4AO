@@ -1,6 +1,6 @@
 """
 Tests for AI4AO.InfinitePhaseScreen, the non-repeating multi-scale
-alternative to PhaseDataset (design: Ideas/16-infinite-frozen-flow.md).
+alternative to PhaseDataset (design: Ideas/implemented/16-infinite-frozen-flow.md).
 
 Index contract: dataset[0] starts a new sequence; later indices must not go
 backwards, and a forward jump steps through every skipped frame.

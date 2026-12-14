@@ -99,7 +99,7 @@ def test_substract_reference_flag_changes_behavior(tiny_preprocess_params, devic
 
 
 # ---------------------------------------------------------------------------
-# PreprocessParams layout and exact binning (Ideas/27, RepoReview 2026-12-01 PHY-8)
+# PreprocessParams layout and exact binning (Ideas/implemented/27, RepoReview 2026-12-01 PHY-8)
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("b", [1, 2, 3, 4])

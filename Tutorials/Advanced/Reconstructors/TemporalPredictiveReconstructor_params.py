@@ -5,7 +5,7 @@ Parameter file for the temporal-predictive reconstructor notebook
 (TemporalPredictiveReconstructor.ipynb): a single modulated Pyramid WFS whose
 last N frames are used to predict the modal DM correction M frames ahead, to
 compensate for the AO loop's own structural latency (see
-Ideas/05-temporal-predictive-reconstructor.md). This is a fictional demo
+Ideas/implemented/05-temporal-predictive-reconstructor.md). This is a fictional demo
 instrument (no real bench behind it), following the same "no real bench,
 nominal geometry" pattern as ../SystemDesign/TwoStageAO_params.py and DualSensorFusion_params.py.
 

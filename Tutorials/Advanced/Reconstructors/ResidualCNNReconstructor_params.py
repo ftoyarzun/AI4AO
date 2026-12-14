@@ -6,7 +6,7 @@ Shared parameter file for the residual-CNN reconstructor notebook
 DM. This is a fictional demo instrument (no real bench behind it), built to
 demonstrate a residual CNN that complements -- rather than replaces -- a
 frozen, pre-calibrated linear reconstructor. See
-Ideas/10-residual-cnn-linear-complement.md for the full motivation.
+Ideas/implemented/10-residual-cnn-linear-complement.md for the full motivation.
 
 Deliberately identical to the instrument CNNArchitectureComparison.ipynb was
 originally built on (now FrameDenoiser_params.py; same nominal Pyramid/DM

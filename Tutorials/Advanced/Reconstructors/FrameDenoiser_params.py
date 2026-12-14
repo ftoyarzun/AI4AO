@@ -3,10 +3,10 @@
 """
 Parameter file for the WFS frame denoiser notebook (FrameDenoiser.ipynb):
 a single modulated Pyramid WFS driving one DM. This is a fictional demo
-instrument (no real bench behind it) -- see Ideas/12-wfs-frame-denoiser.md.
+instrument (no real bench behind it) -- see Ideas/implemented/12-wfs-frame-denoiser.md.
 
 Formerly CNNArchitectureComparison_params.py: it was written for the
-original CNN architecture comparison (Ideas/07-cnn-architecture-comparison.md),
+original CNN architecture comparison (Ideas/implemented/07-cnn-architecture-comparison.md),
 which has since moved to ../Comparisons/CNNComparison_params.py (same
 geometry, different r0/L0 and pupil-noise ranges). FrameDenoiser.ipynb was
 the last notebook still loading it, so it now lives here under that name.

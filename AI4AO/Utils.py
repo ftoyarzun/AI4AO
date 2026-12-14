@@ -16,7 +16,7 @@ def seed_everything(seed):
     np.random.seed(seed)
 
 
-# Keys that moved between the params dicts (Ideas/27, 2026-12): old dict -> {old key: new place}
+# Keys that moved between the params dicts (Ideas/implemented/27, 2026-12): old dict -> {old key: new place}
 PREPROCESS_KEY_RENAMES = {
     "Substract_Reference": "subtractReference",
     "Extract_pupils_pad": "extractPad",
@@ -35,7 +35,7 @@ _MOVED_KEYS = {
 
 def check_params_layout(params, name):
     """Raise a ValueError if the params dict `name` ("WFSParams", "LoopParams" or
-    "PreprocessParams") still holds keys of the layout before Ideas/27: the frame
+    "PreprocessParams") still holds keys of the layout before Ideas/implemented/27: the frame
     preprocessing keys left WFSParams for their own PreprocessParams dict (renamed)
     and the wind moved from LoopParams to AtmosParams. The message lists each key
     found and its new place.
@@ -44,14 +44,14 @@ def check_params_layout(params, name):
     >>> check_params_layout({"windSpeedVector": [1, 10]}, "LoopParams")
     Traceback (most recent call last):
     ...
-    ValueError: LoopParams holds keys of the old params layout: 'windSpeedVector' -> AtmosParams["windSpeedVector"]. See Ideas/27 and docs/params.md.
+    ValueError: LoopParams holds keys of the old params layout: 'windSpeedVector' -> AtmosParams["windSpeedVector"]. See Ideas/implemented/27 and docs/params.md.
     """
     moved = _MOVED_KEYS[name]
     found = [key for key in moved if key in params]
     if found:
         where = ", ".join(f"{key!r} -> {moved[key]}" for key in found)
         raise ValueError(f"{name} holds keys of the old params layout: {where}. "
-                         "See Ideas/27 and docs/params.md.")
+                         "See Ideas/implemented/27 and docs/params.md.")
 
 
 def band_centre(wavelength):

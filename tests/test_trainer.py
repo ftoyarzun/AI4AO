@@ -1,6 +1,6 @@
 """Tests for AI4AO.Trainer: the z_inv identity, the weights-only checkpoint helpers
 (save_reconstructor/load_reconstructor), bit-identity of train/evaluate against frozen
-copies of the old loops, train_many's run rules (Ideas/28) and evaluate_many."""
+copies of the old loops, train_many's run rules (Ideas/implemented/28) and evaluate_many."""
 import copy
 import math
 from types import SimpleNamespace
@@ -88,7 +88,7 @@ def test_save_reconstructor_writes_a_plain_state_dict_and_overwrites(tmp_path):
 def test_load_reconstructor_reads_legacy_checkpoint_dicts(tmp_path):
     source = _seeded_linear(0)
     path = tmp_path / "legacy.pth"
-    # the format of the removed Trainer.save_checkpoint and of train_many before Ideas/28
+    # the format of the removed Trainer.save_checkpoint and of train_many before Ideas/implemented/28
     torch.save({"phase_reconstructor_state_dict": source.state_dict(), "optimizer_state_dict": None,
                 "stages": [{"frames": 4, "closed_loop_iterations": 1}], "seed": 0}, path)
     probe = _seeded_linear(1)
@@ -171,7 +171,7 @@ def _trainer(twin, model=None, loss="default"):
 
 # ---------------------------------------------------------------------------
 # Frozen copies of Trainer.train / Trainer.evaluate as they were before the
-# train_many/evaluate_many refactor (Ideas/19). Do not edit: they are the
+# train_many/evaluate_many refactor (Ideas/implemented/19). Do not edit: they are the
 # bit-identity reference. Only the progress bar was removed.
 # ---------------------------------------------------------------------------
 
@@ -686,7 +686,7 @@ _FROZEN = Recipe(lr=0.0, schedule="constant")   # lr = 0: a run ends with the we
 @pytest.mark.parametrize("output_exists", [True, False])
 @pytest.mark.parametrize("skip_trained", [True, False])
 def test_run_rules(noisy_twin, tmp_path, capsys, skip_trained, output_exists, init):
-    """Ideas/28's table: only an existing output with skip_trained skips; otherwise an
+    """Ideas/implemented/28's table: only an existing output with skip_trained skips; otherwise an
     existing init is loaded, and a missing or absent init trains the current weights."""
     output, init_path = tmp_path / "out.pth", tmp_path / "init.pth"
     out_model, init_model = noisy_twin.make_model(seed=1), noisy_twin.make_model(seed=2)
@@ -789,7 +789,7 @@ def test_init_equal_to_output_continues_in_place(noisy_twin, tmp_path):
     probe = noisy_twin.make_model(seed=2)
     load_reconstructor(probe, path)
     assert _same_weights(probe, _weights(model))
-    # skip_trained=True: the output exists, so a re-run is skipped (Ideas/28; it used to retrain)
+    # skip_trained=True: the output exists, so a re-run is skipped (Ideas/implemented/28; it used to retrain)
     again = trainer.train_many([_run(noisy_twin, "a", noisy_twin.make_model(seed=3), init=path,
                                      output=path)], _STAGES, skip_trained=True)
     assert again.runs["a"].skipped

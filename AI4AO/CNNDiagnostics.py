@@ -8,7 +8,7 @@ closed-loop training step). It also offers a self-contained `run()` for quick
 single-batch checks, per-mode input Jacobians, a cheap per-layer scalar history, and
 plotting methods built on `Utils.imshow`/`imshow_multiple`.
 
-Design and rationale: `Ideas/17-cnn-diagnostics.md`.
+Design and rationale: `Ideas/implemented/17-cnn-diagnostics.md`.
 
 Typical use in a hand-rolled training loop::
 

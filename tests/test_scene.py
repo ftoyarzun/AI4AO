@@ -1,4 +1,4 @@
-"""Tests for the scene of the optical-train backbone (Ideas/26, decision 15):
+"""Tests for the scene of the optical-train backbone (Ideas/implemented/26, decision 15):
 the star plus incoherent companions, seen by every sensor through the same
 optics with their own tilt (WFS.AddCompanions)."""
 import numpy as np

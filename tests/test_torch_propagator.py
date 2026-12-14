@@ -354,7 +354,7 @@ def test_propagator_collapse_wvl_false_skips_noise(tiny_wfs_params, device):
 
 
 # ---------------------------------------------------------------------------
-# Optical-train backbone (Ideas/26): chain, fields, plane masks
+# Optical-train backbone (Ideas/implemented/26): chain, fields, plane masks
 # ---------------------------------------------------------------------------
 
 def _pyramid(tiny_wfs_params, device, keep_fields=True, **overrides):
@@ -507,7 +507,7 @@ def test_plane_mask_and_optics_validation(device):
 
 
 # ---------------------------------------------------------------------------
-# MFT hops, pass/block focal windows and exact image shifts (Ideas/26 step 3)
+# MFT hops, pass/block focal windows and exact image shifts (Ideas/implemented/26 step 3)
 # ---------------------------------------------------------------------------
 
 def _mft_wfs(device, n_window, outside, Nres=12, keep_fields=True):

@@ -1,4 +1,4 @@
-"""Physics checks of the optical-train backbone (Ideas/26) that have no
+"""Physics checks of the optical-train backbone (Ideas/implemented/26) that have no
 counterpart in the per-module tests. They replace the regression tests against
 the frozen pre-backbone code (tests/_legacy_optics.py, deleted in step 8):
 

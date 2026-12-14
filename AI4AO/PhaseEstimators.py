@@ -73,7 +73,7 @@ class Papyrus1stStage(nn.Module):
         super().__init__()
 
         Nmodes = wfsParams["Nmodes"]
-        self.binning = wfsParams.get("binFactor", 1)  # PreprocessParams key (Ideas/27)
+        self.binning = wfsParams.get("binFactor", 1)  # PreprocessParams key (Ideas/implemented/27)
         self.bin_step = nn.AvgPool2d(self.binning)
 
         self.encoder = nn.Sequential(
@@ -190,7 +190,7 @@ class Papyrus2ndStage(nn.Module):
         super().__init__()
 
         Nmodes = wfsParams["Nmodes"]
-        self.binning = wfsParams.get("binFactor", 1)  # PreprocessParams key (Ideas/27)
+        self.binning = wfsParams.get("binFactor", 1)  # PreprocessParams key (Ideas/implemented/27)
         self.bin_step = nn.AvgPool2d(self.binning)
 
         self.encoder = nn.Sequential(
@@ -271,7 +271,7 @@ class StemEncoderCNN(nn.Module):
     ELU, all switches off, 2.79M parameters for 4 pupils of 42x42 and 190 modes); with
     them the layer layout and state_dict keys match that notebook, so
     `Data/BestCNN/BestCNN.pth` loads directly. The switches come from
-    `Ideas/18-SearchingForABetterCNN.md`:
+    `Ideas/implemented/18-SearchingForABetterCNN.md`:
 
     - ``cross_pupil``: learnable 1x1 conv in front, initialized to `pyramid_combinations`
       (flux, x-slope, y-slope, cross term). Needs `pupil_centers` and 4 pupils.
@@ -287,7 +287,7 @@ class StemEncoderCNN(nn.Module):
     ceil_pool=True, spatial_head=True, head_channels=32, max_channels=128)`.
 
     The stem is `self.stem`, so it can get its own optimizer parameter group: the study's
-    recipe uses 5x the base learning rate there (see `Ideas/19-training-good-practices.md`).
+    recipe uses 5x the base learning rate there (see `Ideas/implemented/19-training-good-practices.md`).
     """
 
     def __init__(self, n_channels, Nmodes, Nout, base_channels=12, activation=nn.ELU, pupil_centers=None,

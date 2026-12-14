@@ -1,5 +1,5 @@
 """Tests for PhaseEstimators.StemEncoderCNN (BestCNN by default; switches from
-Ideas/18-SearchingForABetterCNN.md) and pyramid_combinations."""
+Ideas/implemented/18-SearchingForABetterCNN.md) and pyramid_combinations."""
 import pytest
 import torch
 import torch.nn as nn

@@ -1,6 +1,6 @@
 """Gradient-descent reconstructor: inverts the frozen twin frame by frame.
 
-Design and prototype results: Ideas/24-gradient-descent-reconstructor.md.
+Design and prototype results: Ideas/implemented/24-gradient-descent-reconstructor.md.
 """
 import torch  # type: ignore[import]
 

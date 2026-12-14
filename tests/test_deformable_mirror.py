@@ -140,7 +140,7 @@ def test_save_and_load_calibration_round_trip(deformable_mirror, tiny_wfs_params
 # ---------------------------------------------------------------------------
 # Per-actuator calibration (moffatParameter/sign/mechCoupling are always
 # length-totalAct vectors; per_actuator_calibration gates only how
-# MakeZonalModes uses them -- see Ideas/09-per-actuator-dm-calibration.md).
+# MakeZonalModes uses them -- see Ideas/implemented/09-per-actuator-dm-calibration.md).
 # ---------------------------------------------------------------------------
 
 def test_scalar_assignment_broadcasts_to_full_vector(deformable_mirror, device):

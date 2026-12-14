@@ -377,7 +377,7 @@ def test_calibration_saved_without_config_keeps_current_modulation(tiny_wfs_para
 
 
 # ---------------------------------------------------------------------------
-# Detector binning (Ideas/27)
+# Detector binning (Ideas/implemented/27)
 # ---------------------------------------------------------------------------
 
 def _binned_pair(tiny_wfs_params, device, b=2, modulation=0.0):

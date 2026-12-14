@@ -22,7 +22,7 @@ imaged onto the shortest wavelength's pixels by a scaled DFT (factor
 lambda_min / lambda), (lambda_min / lambda)**2 dimmer per pixel, and the
 band is the channel mean: the polychromatic camera's convention.
 
-See Ideas/14-PSFDataset.md for the design and the math.
+See Ideas/implemented/14-PSFDataset.md for the design and the math.
 """
 import warnings
 
